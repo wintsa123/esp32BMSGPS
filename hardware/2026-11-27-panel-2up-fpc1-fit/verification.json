@@ -1,0 +1,72 @@
+{
+  "panel_mm": [
+    78.75,
+    97.0
+  ],
+  "placements_mm": {
+    "C4": [
+      -0.25,
+      0
+    ],
+    "R5": [
+      -0.3,
+      -0.2
+    ]
+  },
+  "placement_clearance_to_fpc1_latch_envelope_mm": {
+    "before": {
+      "C4": 0.653,
+      "R5": 2.954
+    },
+    "after": {
+      "C4": 0.903,
+      "R5": 3.113
+    }
+  },
+  "nearest_pads": {
+    "C4": {
+      "ref": "U1",
+      "clearance_mm": 0.575
+    },
+    "R5": {
+      "ref": "R9",
+      "clearance_mm": 0.583
+    }
+  },
+  "silk_clearance_to_other_ink_and_mask_mm": {
+    "C4": [
+      1.365,
+      0.681
+    ],
+    "R5": [
+      0.279,
+      0.499
+    ]
+  },
+  "drc": 0,
+  "boards": [
+    {
+      "board": 1,
+      "network_count": 51,
+      "assigned_pads": 197,
+      "opens": 0,
+      "shorts": 0,
+      "fpc1_pad_clearance_mm": {
+        "C4": 1.685,
+        "R5": 3.078
+      }
+    },
+    {
+      "board": 2,
+      "network_count": 51,
+      "assigned_pads": 197,
+      "opens": 0,
+      "shorts": 0,
+      "fpc1_pad_clearance_mm": {
+        "C4": 1.685,
+        "R5": 3.078
+      }
+    }
+  ],
+  "reopened_project_drc": 0
+}
