@@ -1,0 +1,58 @@
+{
+  "panel_mm": [
+    157.65,
+    97.0
+  ],
+  "panel_copies": [
+    "Mini",
+    "Mini",
+    "Long"
+  ],
+  "components": 111,
+  "pads": 639,
+  "drc_issues": 0,
+  "grooves_mm": {
+    "mini_to_mini": 2.0,
+    "mini_to_long": 2.4,
+    "slot_end_radius": 1
+  },
+  "breakaway_tabs_mm": 4,
+  "bridge_sections": [
+    {
+      "y_mm": -25,
+      "top_ground_trace_width_mm": 0
+    },
+    {
+      "y_mm": -49,
+      "top_ground_trace_width_mm": 0.25
+    },
+    {
+      "y_mm": -74.5,
+      "top_ground_trace_width_mm": 0
+    },
+    {
+      "y_mm": -98.5,
+      "top_ground_trace_width_mm": 0.25
+    }
+  ],
+  "before_separation": {
+    "net_count": 151,
+    "assigned_pads": 591,
+    "open_nets": {},
+    "short_nets": [],
+    "missing_pads": []
+  },
+  "after_simulated_separation": {
+    "net_count": 153,
+    "assigned_pads": 591,
+    "open_nets": {},
+    "short_nets": [],
+    "missing_pads": []
+  },
+  "reopened_project_drc_issues": 0,
+  "source_checks": {
+    "placed_pad_records_matched": 639,
+    "drill_positions_and_diameters_matched": true,
+    "copper_silk_mask_and_paste_matched_outside_tab_area": true
+  }
+}
