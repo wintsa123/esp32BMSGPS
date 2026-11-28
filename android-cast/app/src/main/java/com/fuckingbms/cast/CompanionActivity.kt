@@ -29,6 +29,8 @@ class CompanionActivity : Activity() {
     private var musicTitle: TextView? = null
     private var musicArtist: TextView? = null
     private var musicLyric: TextView? = null
+    private var mediaAccess: Button? = null
+    private var showMusicAfterBluetooth = false
     private var navigation: TextView? = null
     private var preview: ImageView? = null
     private var pendingDestination: String? = null
@@ -100,20 +102,26 @@ class CompanionActivity : Activity() {
             (button.background as GradientDrawable).setColor(if (id == page) Color.rgb(0,65,75) else surface)
             button.isSelected=id == page
         }
-        content.removeAllViews(); musicTitle=null; musicArtist=null; musicLyric=null; navigation=null; preview=null
+        content.removeAllViews(); musicTitle=null; musicArtist=null; musicLyric=null; mediaAccess=null; navigation=null; preview=null
         when (page) {
             "music" -> {
                 card().apply {
                     addView(label("NOW PLAYING",12,cyan))
                     musicTitle=label(t("等待手机播放","Waiting for playback"),26).apply { setPadding(0,dp(22),0,dp(6)) }; addView(musicTitle)
                     musicArtist=label("",15,Color.LTGRAY); addView(musicArtist)
-                    musicLyric=label(t("打开常用播放器，内容会自动同步到设备。","Open a music player to sync its media information."),19,cyan).apply { setPadding(0,dp(28),0,dp(28)); minHeight=dp(110) }; addView(musicLyric)
+                    musicLyric=label("",19,cyan).apply { setPadding(0,dp(28),0,dp(28)); minHeight=dp(110) }; addView(musicLyric)
+                    mediaAccess=button(t("开启通知访问","Allow notification access")) {
+                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    }
+                    addView(mediaAccess,LinearLayout.LayoutParams(-1,dp(50)).apply { bottomMargin=dp(8) })
                     val row=LinearLayout(this@CompanionActivity)
                     for ((text,action) in listOf("‹‹" to "previous","▶ / Ⅱ" to "toggle","››" to "next")) row.addView(button(text) { CompanionMusic.control(action) },LinearLayout.LayoutParams(0,dp(54),1f).apply { marginEnd=dp(4) })
                     addView(row)
                     action(t("在设备显示音乐","Show music on display")) {
-                        prefs.edit().putBoolean("enabled",true).apply(); enableSync()
-                        if (DeviceBleSession.hasPermissions(this@CompanionActivity)) startForegroundService(Intent(this@CompanionActivity,CompanionService::class.java).setAction("SHOW_MUSIC"))
+                        prefs.edit().putBoolean("enabled",true).apply()
+                        showMusicAfterBluetooth = !CompanionService.canSync(this@CompanionActivity)
+                        enableSync()
+                        if (!showMusicAfterBluetooth) showMusicOnDisplay()
                     }
                 }
                 card().apply {
@@ -123,7 +131,6 @@ class CompanionActivity : Activity() {
                         if (CompanionMusic.state.title.isBlank()) Toast.makeText(this@CompanionActivity,t("请先播放一首歌","Play a song first"),Toast.LENGTH_SHORT).show()
                         else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),81)
                     }
-                    action(t("授权读取播放器信息","Allow access to media information")) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                 }
             }
             "navigation" -> {
@@ -177,12 +184,15 @@ class CompanionActivity : Activity() {
     }
 
     private fun enableSync() {
-        if (!DeviceBleSession.hasPermissions(this)) { requestPermissions(DeviceBleSession.permissions(),82); return }
+        if (!CompanionService.canSync(this)) { requestPermissions(DeviceBleSession.permissions(),82); return }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),84)
         CompanionService.startWhenAllowed(this)
     }
+    private fun showMusicOnDisplay() {
+        startForegroundService(Intent(this,CompanionService::class.java).setAction("SHOW_MUSIC"))
+    }
     private fun beginNavigation() {
-        if (!DeviceBleSession.hasPermissions(this)) { requestPermissions(DeviceBleSession.permissions(),82); return }
+        if (!CompanionService.canSync(this)) { requestPermissions(DeviceBleSession.permissions(),82); return }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION),83); return
         }
@@ -193,10 +203,21 @@ class CompanionActivity : Activity() {
     private val refresh=object : Runnable { override fun run() { update(); handler.postDelayed(this,1000) } }
     private fun update() {
         status.text=CompanionService.linkStatus
-        val state=CompanionMusic.state
-        musicTitle?.text=state.title.ifBlank { t("等待手机播放","Waiting for playback") }
-        musicArtist?.text=state.artist
-        musicLyric?.text=state.line.ifBlank { if (state.title.isBlank()) t("打开播放器即可同步","Open a player to begin") else t("纯粹聆听","Enjoy the music") }
+        if (page == "music") {
+            val allowed = CompanionMusic.hasAccess(this)
+            mediaAccess?.visibility = if (allowed) View.GONE else View.VISIBLE
+            val music = if (!allowed) CompanionMusic.State() else if (CompanionService.isRunning()) CompanionMusic.state
+                else CompanionMusic.refresh(this)
+            musicTitle?.text = music.title.ifBlank { t("等待手机播放","Waiting for playback") }
+            musicArtist?.text = music.artist
+            musicLyric?.text = when {
+                !allowed -> t("在系统设置中允许「音乐与歌词同步」读取通知，即可同步歌名与可用歌词。",
+                    "In system settings, allow Music & lyrics sync to read notifications and share song details.")
+                music.line.isNotBlank() -> music.line
+                music.title.isNotBlank() -> t("暂无当前歌词","No current lyrics")
+                else -> t("打开播放器即可同步","Open a player to begin")
+            }
+        }
         navigation?.text=CompanionService.navigationStatus
         CompanionService.preview?.let { preview?.setImageBitmap(it) }
     }
@@ -204,7 +225,14 @@ class CompanionActivity : Activity() {
     override fun onPause() { handler.removeCallbacks(refresh); CompanionService.previewVisible=false; super.onPause() }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
-        if (code == 82 && results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) { CompanionService.startWhenAllowed(this); if (pendingDestination != null) beginNavigation() }
+        if (code == 82) {
+            val showMusic = showMusicAfterBluetooth
+            showMusicAfterBluetooth = false
+            if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
+                if (showMusic) showMusicOnDisplay() else CompanionService.startWhenAllowed(this)
+                if (pendingDestination != null) beginNavigation()
+            }
+        }
         if (code == 83 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) beginNavigation()
     }
     override fun onActivityResult(code: Int,result: Int,data: Intent?) {

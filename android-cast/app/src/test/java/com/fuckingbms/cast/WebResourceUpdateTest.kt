@@ -137,6 +137,37 @@ class WebResourceUpdateTest {
         assertNull(upgraded.activate()); assertEquals("bundled-new", state(upgraded).getString("currentVersion"))
     }
 
+    @Test fun apkReplacementUsesBundledReleaseWhenCacheHasEqualOrOlderSequence() {
+        val old = updater()
+        signed = sign(manifest(2)); old.check(); old.activate()
+        signed = sign(manifest(3)); old.check()
+
+        val newConfig = config.put("bundledSequence", 3).put("bundledVersion", "bundled-3")
+        val replacement = updater(newConfig)
+        assertNull(replacement.acquire())
+        assertEquals("bundled-3", state(replacement).getString("currentVersion"))
+        assertTrue(state(replacement).isNull("pendingVersion"))
+        assertFalse(home.resolve("active.json").exists())
+        assertFalse(home.resolve("pending.json").exists())
+        replacement.check()
+        assertEquals("current", state(replacement).getString("status"))
+        assertNull(updater(newConfig).acquire())
+    }
+
+    @Test fun apkReplacementKeepsNewerPendingAndReopensItOffline() {
+        val old = updater()
+        signed = sign(manifest(2)); old.check(); old.activate()
+        signed = sign(manifest(4)); old.check()
+
+        val newConfig = config.put("bundledSequence", 3).put("bundledVersion", "bundled-3")
+        val replacement = updater(newConfig, fail = "https")
+        assertEquals("bundled-3", state(replacement).getString("currentVersion"))
+        assertEquals("web-4", state(replacement).getString("pendingVersion"))
+        assertFalse(home.resolve("active.json").exists())
+        assertEquals("web-4", replacement.acquire()!!.version)
+        assertEquals("web-4", updater(newConfig, fail = "https").acquire()!!.version)
+    }
+
     @Test fun absentConfigurationIsExplicitAndNeverContactsNetwork() {
         val update = WebResourceUpdate(home, JSONObject().put("bundledVersion", "bundled"), 3) { _, _ -> fail("must not fetch"); byteArrayOf() }
         update.check(); assertEquals("unconfigured", state(update).getString("status")); assertEquals("bundled", state(update).getString("currentVersion"))

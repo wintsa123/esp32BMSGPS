@@ -16,18 +16,24 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/** Connected-device foreground service keeps the single BLE link alive while the app is backgrounded. */
+/** Syncs music and navigation to the panel while the app is backgrounded. */
 class CompanionService : Service(), LocationListener {
     private val handler = Handler(Looper.getMainLooper())
     private val frames = Executors.newSingleThreadExecutor()
     private val riding by lazy { CompanionRiding(this) }
     private val sending = AtomicBoolean(false)
+    private val refreshDevice = AtomicBoolean(true)
     private val clearNavigation = AtomicBoolean(false)
     private val generation = AtomicLong(0)
     private lateinit var ble: DeviceBleSession
-    @Volatile private var width = 0; private var height = 0; private var musicHeight = 0
-    private var signature = ""; private var lastPing = 0L; private var lastReconnect = 0L
-    private var lastInfo = 0L; private var displaySlot = -1
+    private var wifiHost: String? = null
+    private var wifiTransport: DeviceTransport? = null
+    private var verifiedTransport: DeviceTransport? = null
+    private var retryWifiAt = 0L
+    private var width = 0; private var height = 0; private var musicHeight = 0
+    private var sentMusic: CompanionMusic.State? = null
+    private var lastPing = 0L; private var lastReconnect = 0L
+    private var lastInfo = 0L; private var displaySlot = -1; private var displayBootId = 0L
     private var lastFrame = 0L; private var lastRouteRequest = 0L
     @Volatile private var running = true
     @Volatile private var navigator: LocalNavigator? = null
@@ -44,7 +50,7 @@ class CompanionService : Service(), LocationListener {
     override fun onCreate() {
         super.onCreate(); active = this
         ble = CompanionLink.observe(this,this) { state,_ ->
-            if (state == DeviceBleState.CONNECTED) { width=0; signature="" }
+            if (state == DeviceBleState.CONNECTED) refreshDevice.set(true)
         }
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
             NotificationChannel("companion","音乐与导航",NotificationManager.IMPORTANCE_LOW))
@@ -68,7 +74,7 @@ class CompanionService : Service(), LocationListener {
         when (intent?.action) {
             "STOP" -> { prefs.edit().putBoolean("enabled",false).apply(); stopSelf(); return START_NOT_STICKY }
             "NAV_STOP" -> stopNavigation()
-            "SHOW_MUSIC" -> { requestedPage=0; lastInfo=0 }
+            "SHOW_MUSIC" -> requestedPage=0
             "NAV_START" -> startNavigation(intent.getStringExtra("destination").orEmpty())
         }
         return START_STICKY
@@ -87,67 +93,114 @@ class CompanionService : Service(), LocationListener {
                 progress=progress?.copy(reliable=false,offRoute=false)
                 navigationStatus="GPS 信号中断，等待可靠定位"
             }
-            val music = CompanionMusic.refresh(this@CompanionService)
-            if ((ble.connected || (previewVisible && navigator != null)) && sending.compareAndSet(false,true)) {
+            CompanionMusic.refresh(this@CompanionService)
+            val host = rememberedWifiHost(this@CompanionService)
+            if ((ble.connected || host != null || (previewVisible && navigator != null)) && sending.compareAndSet(false,true)) {
                 val epoch = generation.get()
                 frames.execute {
-                    try {
-                        if (ble.connected && clearNavigation.compareAndSet(true,false)) {
-                            try { ble.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",1)) }
-                            catch (error: Exception) { clearNavigation.set(true); throw error }
-                        }
-                        if (ble.connected && requestedPage >= 0) {
-                            ble.request("POST","/api/companion",JSONObject().put("op","select").put("slot",requestedPage))
-                            requestedPage=-1; lastInfo=0
-                        }
-                        if (ble.connected && (width == 0 || now-lastInfo > 1200)) {
-                            pollDevice()
-                        }
-                        fun cancelled() = !running || generation.get() != epoch || !ble.connected
-                        fun pollDuringFrame() {
-                            if (SystemClock.elapsedRealtime()-lastInfo >= 1200) pollDevice()
-                        }
-                        val currentSignature = "${music.title}\u0000${music.artist}\u0000${music.line}\u0000${music.playing}"
-                        if (ble.connected && displaySlot == 0 && currentSignature != signature) {
-                            if (music.title.isBlank()) ble.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",0))
-                            else CompanionFrame.music(width,musicHeight,music).let { image ->
-                                try { CompanionFrame.send(ble,0,image,{ cancelled() || displaySlot != 0 },::pollDuringFrame) } finally { image.recycle() }
-                            }
-                            signature=currentSignature
-                        }
-                        val nav = navigator; val position = progress
-                        if (nav != null && position != null && ((ble.connected && displaySlot == 1) || previewVisible) && now-lastFrame >= 2500 && running && generation.get() == epoch) {
-                            CompanionNavigationFrame.render(this@CompanionService,if (width > 0) width else 320,if (height > 0) height else 480,nav,position,prefs.getString("tdt_key",BuildConfig.DEFAULT_TIANDITU_KEY).orEmpty()).let { image ->
-                                try {
-                                    if (previewVisible) preview=image.copy(Bitmap.Config.ARGB_8888,false)
-                                    if (ble.connected && displaySlot == 1) CompanionFrame.send(ble,1,image,{ cancelled() || displaySlot != 1 },::pollDuringFrame)
-                                } finally { image.recycle() }
-                            }
-                            lastFrame=now
-                        }
-                        if (now-lastPing >= 10000 && !cancelled()) {
-                            for (slot in 0..1) ble.request("POST","/api/companion",JSONObject().put("op","ping").put("slot",slot))
-                            lastPing=now
-                        }
-                        linkStatus=if (ble.connected) "设备已连接 · 自动同步" else "手机导航中 · 等待设备连接"
-                    } catch (_: Exception) {
-                        // Missing metadata and a disconnected display are normal; the device expires stale frames itself.
-                        linkStatus=if (ble.connected) "等待设备支持同步协议" else "等待设备连接"
-                    } finally { sending.set(false) }
+                    try { syncDisplay(host,now,epoch) }
+                    finally { sending.set(false) }
                 }
             }
             handler.postDelayed(this,600)
         }
     }
 
-    private fun pollDevice() {
-        val info = JSONObject(ble.request("GET","/api/companion",null))
+    private fun syncDisplay(host: String?, now: Long, epoch: Long) {
+        if (host != wifiHost) {
+            wifiHost = host
+            wifiTransport = host?.let(DeviceApi::httpTransport)
+            retryWifiAt = 0L
+        }
+        val candidate = if (ble.connected) ble else wifiTransport?.takeIf { now >= retryWifiAt }
+        val transport = candidate?.takeIf {
+            try {
+                val refresh = refreshDevice.getAndSet(false)
+                if (it !== verifiedTransport || refresh) {
+                    verifiedTransport = null
+                    sentMusic = null; lastInfo = 0; lastPing = 0; lastFrame = 0
+                }
+                if (lastInfo == 0L || now-lastInfo >= 1200) pollDevice(it)
+                verifiedTransport = it
+                true
+            } catch (error: Exception) {
+                disconnectDisplay(it,error)
+                false
+            }
+        }
+        try {
+            if (transport != null && clearNavigation.compareAndSet(true,false)) {
+                try { transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",1)) }
+                catch (error: Exception) { clearNavigation.set(true); throw error }
+            }
+            val page = requestedPage
+            if (transport != null && page >= 0) {
+                transport.request("POST","/api/companion",JSONObject().put("op","select").put("slot",page))
+                if (requestedPage == page) requestedPage = -1
+                pollDevice(transport)
+            }
+            fun cancelled() = !running || generation.get() != epoch || when (transport) {
+                null -> true
+                ble -> !ble.connected
+                else -> rememberedWifiHost(this@CompanionService) != host
+            }
+            fun pollDuringFrame() {
+                if (transport != null && SystemClock.elapsedRealtime()-lastInfo >= 1200) pollDevice(transport)
+            }
+            val music = CompanionMusic.state.copy(positionMs=0)
+            if (transport != null && displaySlot == 0 && music != sentMusic && !cancelled()) {
+                if (music.title.isBlank()) transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",0))
+                else CompanionFrame.music(width,musicHeight,music).let { image ->
+                    try {
+                        CompanionFrame.send(transport, 0, image, { cancelled() || displaySlot != 0 },
+                            ::pollDuringFrame, musicPlayback = music.playback)
+                        if (BuildConfig.DEBUG) android.util.Log.d("CompanionSync",
+                            "Music frame accepted via ${if (transport === ble) "BLE" else "Wi-Fi"}: ${music.playback}, lyric=${music.line.isNotBlank()}")
+                    } finally { image.recycle() }
+                }
+                sentMusic=music
+            }
+            val nav = navigator; val position = progress
+            if (nav != null && position != null && ((transport != null && displaySlot == 1) || previewVisible) && now-lastFrame >= 2500 && running && generation.get() == epoch) {
+                CompanionNavigationFrame.render(this@CompanionService,if (width > 0) width else 320,if (height > 0) height else 480,nav,position,prefs.getString("tdt_key",BuildConfig.DEFAULT_TIANDITU_KEY).orEmpty()).let { image ->
+                    try {
+                        if (previewVisible) preview=image.copy(Bitmap.Config.ARGB_8888,false)
+                        if (transport != null && displaySlot == 1) CompanionFrame.send(transport,1,image,{ cancelled() || displaySlot != 1 },::pollDuringFrame)
+                    } finally { image.recycle() }
+                }
+                lastFrame=now
+            }
+            if (transport != null && now-lastPing >= 10000 && !cancelled()) {
+                for (slot in 0..1) transport.request("POST","/api/companion",JSONObject().put("op","ping").put("slot",slot))
+                lastPing=now
+            }
+            linkStatus = when (transport) {
+                null -> if (navigator != null) "手机导航中 · 等待设备连接" else "等待设备连接"
+                ble -> "蓝牙已连接 · 自动同步"
+                else -> "Wi-Fi 已连接 · 自动同步"
+            }
+        } catch (error: Exception) {
+            if (transport != null) disconnectDisplay(transport,error)
+            else android.util.Log.d("CompanionSync", "Navigation preview failed: ${error.message}")
+        }
+    }
+
+    private fun disconnectDisplay(transport: DeviceTransport, error: Exception) {
+        verifiedTransport = null
+        if (transport !== ble) retryWifiAt = SystemClock.elapsedRealtime()+3000
+        linkStatus = if (ble.connected) "等待设备支持同步协议" else "等待设备连接"
+        android.util.Log.d("CompanionSync", "${if (transport === ble) "BLE" else "Wi-Fi"} sync interrupted: ${error.message}")
+    }
+
+    private fun pollDevice(transport: DeviceTransport) {
+        val info = JSONObject(transport.request("GET","/api/companion",null))
         require(info.optInt("version") == 1 && info.optString("encoding") == "rle4")
         val w = info.getInt("width"); val h = info.getInt("height")
         require(w in 2..480 && w%2 == 0 && h in 1..480 && w*h <= 153600)
+        val bootId=info.optLong("boot_id")
         val actionId=info.optLong("action_id",0)
         if (actionId != 0L) {
-            val token="${info.optLong("boot_id")}:$actionId"
+            val token="$bootId:$actionId"
             if (prefs.getString("last_action","") != token) {
                 check(prefs.edit().putString("last_action",token).commit())
                 when (info.optInt("action")) {
@@ -158,12 +211,15 @@ class CompanionService : Service(), LocationListener {
                         android.media.AudioManager.STREAM_MUSIC,if (info.optInt("action") == 4) -1 else 1,0)
                 }
             }
-            ble.request("POST","/api/companion",JSONObject().put("op","ack").put("slot",0).put("frame",actionId))
+            transport.request("POST","/api/companion",JSONObject().put("op","ack").put("slot",0).put("frame",actionId))
         }
         val slot=info.optInt("page",-1)
-        if (slot != displaySlot || w != width || h != height) { signature=""; lastFrame=0 }
-        displaySlot=slot; lastInfo=SystemClock.elapsedRealtime()
-        width=w; height=h; musicHeight=info.getInt("music_height").coerceIn(1,h)
+        val frameHeight=info.getInt("music_height").coerceIn(1,h)
+        if (slot != displaySlot || w != width || h != height || frameHeight != musicHeight || bootId != displayBootId) {
+            sentMusic=null; lastFrame=0
+        }
+        displaySlot=slot; displayBootId=bootId; lastInfo=SystemClock.elapsedRealtime()
+        width=w; height=h; musicHeight=frameHeight
     }
 
     private fun startNavigation(query: String) {
@@ -246,7 +302,10 @@ class CompanionService : Service(), LocationListener {
         running=false; generation.incrementAndGet(); handler.removeCallbacksAndMessages(null)
         locations.removeUpdates(this); CompanionLink.remove(this); active=null
         frames.execute {
-            for (slot in 0..1) runCatching { ble.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",slot)) }
+            val transport = verifiedTransport
+            if (transport != null) for (slot in 0..1) runCatching {
+                transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",slot))
+            }
         }
         frames.shutdown(); riding.close(); super.onDestroy()
     }
@@ -258,8 +317,19 @@ class CompanionService : Service(), LocationListener {
         @Volatile private var active: CompanionService? = null
         @Volatile var linkStatus="等待设备连接"; private set
         @Volatile var navigationStatus="导航未开始"; private set
+        private fun rememberedWifiHost(context: Context): String? =
+            context.getSharedPreferences("companion",MODE_PRIVATE).getString("wifi_host",null)
+
+        fun rememberWifiDevice(context: Context, host: String) {
+            if (rememberedWifiHost(context) != host) {
+                context.getSharedPreferences("companion",MODE_PRIVATE).edit().putString("wifi_host",host).apply()
+            }
+        }
+
+        fun canSync(context: Context) = rememberedWifiHost(context) != null || DeviceBleSession.hasPermissions(context)
+
         fun startWhenAllowed(context: Context) {
-            if (DeviceBleSession.hasPermissions(context) && context.getSharedPreferences("companion",MODE_PRIVATE).getBoolean("enabled",true)) {
+            if (canSync(context) && context.getSharedPreferences("companion",MODE_PRIVATE).getBoolean("enabled",true)) {
                 runCatching { context.startForegroundService(Intent(context,CompanionService::class.java)) }
             }
         }

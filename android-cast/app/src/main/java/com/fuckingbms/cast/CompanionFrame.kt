@@ -47,7 +47,14 @@ internal object CompanionFrame {
         return result.toByteArray()
     }
 
-    fun send(transport: DeviceTransport, slot: Int, bitmap: Bitmap, cancelled: () -> Boolean, betweenChunks: () -> Unit = {}) {
+    fun send(
+        transport: DeviceTransport,
+        slot: Int,
+        bitmap: Bitmap,
+        cancelled: () -> Boolean,
+        betweenChunks: () -> Unit = {},
+        musicPlayback: CompanionMusic.Playback? = null
+    ) {
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         val encoded = encode(pixels)
@@ -63,7 +70,15 @@ internal object CompanionFrame {
             post("chunk", JSONObject().put("offset", index * 128).put("data", text))
             betweenChunks()
         }
-        post("commit")
+        val commit = JSONObject()
+        if (slot == 0) {
+            when (musicPlayback) {
+                CompanionMusic.Playback.PLAYING -> commit.put("playing", true)
+                CompanionMusic.Playback.PAUSED, CompanionMusic.Playback.STOPPED -> commit.put("playing", false)
+                else -> Unit
+            }
+        }
+        post("commit", commit)
     }
 
     fun music(width: Int, height: Int, music: CompanionMusic.State): Bitmap {
@@ -81,7 +96,14 @@ internal object CompanionFrame {
         text(music.artist, height * .32f + 32, 16f, palette[5])
         p.color = palette[2]; canvas.drawRoundRect(30f, height * .57f, width - 30f, height * .57f + 2, 1f, 1f, p)
         text(music.line.ifBlank { if (music.title.isBlank()) "打开播放器，音乐会自动同步" else "纯粹聆听" }, height * .77f, 19f, palette[8])
-        text(if (music.playing) "正在播放" else "已暂停", height - 14f, 12f, palette[4])
+        val playbackText = when (music.playback) {
+            CompanionMusic.Playback.PLAYING -> "正在播放"
+            CompanionMusic.Playback.PAUSED -> "已暂停"
+            CompanionMusic.Playback.BUFFERING -> "缓冲中"
+            CompanionMusic.Playback.STOPPED -> "已停止"
+            CompanionMusic.Playback.UNKNOWN -> "播放状态未知"
+        }
+        text(playbackText, height - 14f, 12f, palette[4])
         return bitmap
     }
 }

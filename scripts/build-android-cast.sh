@@ -26,12 +26,20 @@ else
     GRADLE=("$GRADLE_BIN")
 fi
 
-npm --prefix "$ROOT_DIR/vercel" run build
+if [[ -n "${DASHBOARD_PROJECT:-}" ]]; then
+    DASHBOARD_DIR="$(cd "$DASHBOARD_PROJECT" && pwd)"
+elif [[ -f "$ROOT_DIR/../espBmsSetting/package.json" ]]; then
+    DASHBOARD_DIR="$(cd "$ROOT_DIR/../espBmsSetting" && pwd)"
+else
+    DASHBOARD_DIR="$ROOT_DIR/vercel"
+fi
+npm --prefix "$DASHBOARD_DIR" run build
 
-"${GRADLE[@]}" -p "$ANDROID_DIR" :app:assembleDebug
+GRADLE_ARGS=(-p "$ANDROID_DIR" "-PdashboardDist=$DASHBOARD_DIR/dist")
+"${GRADLE[@]}" "${GRADLE_ARGS[@]}" :app:assembleDebug
 
 if [[ "${RUN_TESTS:-0}" == "1" ]]; then
-    "${GRADLE[@]}" -p "$ANDROID_DIR" :app:testDebugUnitTest
+    "${GRADLE[@]}" "${GRADLE_ARGS[@]}" :app:testDebugUnitTest
 fi
 
 APK="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"

@@ -46,7 +46,7 @@ class DashboardActivity : Activity() {
     private lateinit var ble: DeviceBleSession
     private val requests = Executors.newSingleThreadExecutor()
     private var chooser: ValueCallback<Array<Uri>>? = null
-    @Volatile private var bleError: String? = null
+    @Volatile private var blePermissionStatus: DeviceBleStatus? = null
     @Volatile private var castStatus = JSONObject().put("state", CastService.currentState).toString()
     @Volatile private var appUpdateState = "{\"status\":\"idle\"}"
     private val appUpdateBusy = AtomicBoolean(false)
@@ -213,21 +213,21 @@ class DashboardActivity : Activity() {
 
     private fun missing() = WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(byteArrayOf()))
 
-    private fun createBleSession() = CompanionLink.observe(this,this) { status, detail ->
-        bleError = if (status == DeviceBleState.ERROR) detail ?: "面板蓝牙连接失败" else null
-        if (status == DeviceBleState.CONNECTED) {
-            ble.connectedAddress?.let { getSharedPreferences("ble", MODE_PRIVATE).edit().putString("last_mac", it).apply() }
-        }
-        if (detail != null) runOnUiThread { Toast.makeText(this, detail, Toast.LENGTH_SHORT).show() }
+    private fun createBleSession() = CompanionLink.observe(this, this) { state, detail ->
+        if (state == DeviceBleState.CONNECTED) blePermissionStatus = null
+        if (detail != null) Toast.makeText(this, detail, Toast.LENGTH_SHORT).show()
     }
 
     private fun connectDeviceBle() {
         if (!DeviceBleSession.hasPermissions(this)) {
+            if (blePermissionStatus?.state == DeviceBleState.CONNECTING) return
+            blePermissionStatus = DeviceBleStatus(DeviceBleState.CONNECTING)
             requestPermissions(DeviceBleSession.permissions(), 72)
             return
         }
         val saved = getSharedPreferences("ble", MODE_PRIVATE).getString("last_mac", null)
         if (saved != null && ble.state != DeviceBleState.ERROR) ble.connect(saved) else ble.start()
+        blePermissionStatus = null
     }
 
     inner class Bridge {
@@ -308,8 +308,12 @@ class DashboardActivity : Activity() {
         }.getOrElse { JSONObject().put("versionName", "").put("versionCode", 0).put("updateBaseUrl", UpdateApi.BASE_URL).toString() }
 
         @JavascriptInterface fun bleConnected() = ble.connected
-        @JavascriptInterface fun connectBle() = runOnUiThread { bleError = null; connectDeviceBle() }
-        @JavascriptInterface fun getBleState(): String = JSONObject().put("state", ble.state.name).put("error", bleError).toString()
+        @JavascriptInterface fun connectBle() = runOnUiThread { connectDeviceBle() }
+        @JavascriptInterface fun getBleState(): String {
+            val session = ble.status
+            val status = if (session.state == DeviceBleState.CONNECTED) session else blePermissionStatus ?: session
+            return status.toBridgeJson()
+        }
         @JavascriptInterface fun getCastState(): String = castStatus
         @JavascriptInterface fun startCast(host: String) = runOnUiThread { requestCast(host) }
         @JavascriptInterface fun stopCast() = runOnUiThread {
@@ -346,9 +350,18 @@ class DashboardActivity : Activity() {
                 val reply = runCatching {
                     require(id.length <= 100 && method in listOf("GET", "POST") && DashboardPolicy.apiPath(path))
                     require(body.length <= 65536)
-                    val transport = if (host == "ble") ble else DeviceApi.httpTransport(DashboardPolicy.localHost(host))
+                    val localHost = if (host == "ble") null else DashboardPolicy.localHost(host)
+                    val transport = localHost?.let(DeviceApi::httpTransport) ?: ble
                     val result = transport.request(method, path, if (body.isBlank()) null else JSONObject(body))
-                    JSONObject().put("ok", true).put("body", runCatching { JSONTokener(result).nextValue() }.getOrDefault(result))
+                    val value = runCatching { JSONTokener(result).nextValue() }.getOrDefault(result)
+                    if (localHost != null && method == "GET" && path == "/api/status" &&
+                        value is JSONObject && value.has("version") && value.has("setup_ap_enabled")) {
+                        CompanionService.rememberWifiDevice(this@DashboardActivity,localHost)
+                        runOnUiThread {
+                            if (!isDestroyed && !CompanionService.isRunning()) CompanionService.startWhenAllowed(this@DashboardActivity)
+                        }
+                    }
+                    JSONObject().put("ok", true).put("body", value)
                 }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "设备请求失败") }
                 runOnUiThread {
                     if (!isDestroyed) web.evaluateJavascript("window.__bmsNativeReply?.(${JSONObject.quote(id)},${JSONObject.quote(reply.toString())})", null)
@@ -374,10 +387,13 @@ class DashboardActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
-        if (code == 72 && results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
+        if (code != 72) return
+        if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
             connectDeviceBle()
             CompanionService.startWhenAllowed(this)
-        } else if (code == 72) bleError = "未授予蓝牙权限，连接已取消"
+        } else {
+            blePermissionStatus = DeviceBleStatus(DeviceBleState.ERROR, "未授予蓝牙权限，连接已取消")
+        }
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {

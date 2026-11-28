@@ -1,11 +1,27 @@
 package com.fuckingbms.cast
 
 import org.junit.Assert.assertArrayEquals
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DeviceBleSessionTest {
+    @Test fun reportsOnlyTerminalErrorsToTheDashboard() {
+        val failure = JSONObject(DeviceBleStatus(DeviceBleState.ERROR, "蓝牙权限未授予").toBridgeJson())
+        assertEquals("ERROR", failure.getString("state"))
+        assertEquals("蓝牙权限未授予", failure.getString("error"))
+
+        val connecting = JSONObject(DeviceBleStatus(DeviceBleState.CONNECTING, "正在连接").toBridgeJson())
+        assertEquals("CONNECTING", connecting.getString("state"))
+        assertFalse(connecting.has("error"))
+
+        val connected = JSONObject(DeviceBleStatus(DeviceBleState.CONNECTED).toBridgeJson())
+        assertEquals("CONNECTED", connected.getString("state"))
+        assertFalse(connected.has("error"))
+    }
+
     @Test fun fragmentsRequestsAndReassemblesResponses() {
         val payload = ByteArray(50) { it.toByte() }
         val fragments = bleRequestFragments(payload, 23)

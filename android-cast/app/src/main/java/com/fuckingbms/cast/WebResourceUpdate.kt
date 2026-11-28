@@ -32,7 +32,7 @@ internal class WebResourceUpdate(
     private var status = "unconfigured"
     private var error: String? = null
     private val bundledVersion = config.optString("bundledVersion", "内置资源")
-    private val bundledSequence = config.optLong("bundledSequence", 0).coerceAtLeast(0)
+    private val bundledSequence = runCatching { integer(config, "bundledSequence", 0) }.getOrDefault(0)
     private val manifestUrls: Map<String, String> = config.optJSONObject("manifestUrls")?.let { values ->
         listOf("cf", "github").mapNotNull { id -> values.optString(id).takeIf { it.isNotBlank() }?.let { id to it } }.toMap()
     } ?: config.optString("manifestUrl").takeIf { it.isNotBlank() }?.let { mapOf("cf" to it) }.orEmpty()
@@ -44,8 +44,9 @@ internal class WebResourceUpdate(
     init {
         home.mkdirs()
         synchronized(lock) {
-            active = readPointer("active")?.takeIf { it.sequence > bundledSequence }
-            pending = readPointer("pending")?.takeIf { it.sequence > (active?.sequence ?: bundledSequence) }
+            // 只使用构建序号严格高于内置资源的已验证缓存。
+            active = readPointer("active", bundledSequence)
+            pending = readPointer("pending", active?.sequence ?: bundledSequence)
             status = if (pending != null) "ready" else if (configured) "current" else "unconfigured"
             collect(removeStaging = true)
         }
@@ -158,11 +159,16 @@ internal class WebResourceUpdate(
         }
     }
 
-    private fun readPointer(name: String): Release? = runCatching {
+    private fun readPointer(name: String, minimumSequence: Long): Release? {
         val pointer = File(home, "$name.json")
-        require(pointer.length() in 1..1024)
-        readRelease(JSONObject(pointer.readText()).getString("release"))
-    }.getOrNull()
+        if (!pointer.isFile) return null
+        val release = runCatching {
+            require(pointer.length() in 1..1024)
+            readRelease(JSONObject(pointer.readText()).getString("release"))
+        }.getOrNull()?.takeIf { it.sequence > minimumSequence }
+        if (release == null) pointer.delete()
+        return release
+    }
 
     private fun readRelease(name: String): Release {
         require(Regex("release-[0-9]+-[a-f0-9-]+").matches(name))

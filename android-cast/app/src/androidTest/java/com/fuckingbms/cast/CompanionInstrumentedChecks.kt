@@ -2,6 +2,9 @@ package com.fuckingbms.cast
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadata
@@ -9,16 +12,26 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.SystemClock
+import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** No provider key or network calls: exercise Android fonts, media sessions, and the actual wire encoder. */
 class CompanionInstrumentedChecks : Instrumentation() {
-    private var ridingOnly=false
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); ridingOnly=arguments?.getString("check") == "riding"; start() }
+    private var checkName: String? = null
+    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); checkName=arguments?.getString("check"); start() }
     override fun onStart() {
-        if (ridingOnly) {
+        if (checkName == "connected-media") {
+            try {
+                checkConnectedMedia()
+                finish(Activity.RESULT_OK,Bundle().apply { putString("stream","APK media service completed live Wi-Fi playback and pause exercise\n") })
+            } catch (error: Throwable) {
+                finish(Activity.RESULT_CANCELED,Bundle().apply { putString("stream",error.stackTraceToString()) })
+            }
+            return
+        }
+        if (checkName == "riding") {
             try {
                 CompanionRidingChecks.run(this)
                 finish(Activity.RESULT_OK,Bundle().apply { putString("stream","Real JS API riding, geocoding, route conversion, Tianditu tile, and cancellation checks passed\n") })
@@ -62,6 +75,7 @@ class CompanionInstrumentedChecks : Instrumentation() {
             val progress=nav.update(points[0],5f,1000)
             save("navigation-320x480",1,CompanionNavigationFrame.render(targetContext,320,480,nav,progress,""))
             save("navigation-480x320",1,CompanionNavigationFrame.render(targetContext,480,320,nav,progress,""))
+            verifyMusicNotification(checkNotNull(session))
             startActivitySync(Intent(targetContext,CompanionActivity::class.java).putExtra("page","music").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             SystemClock.sleep(1000)
             check(CompanionService.isRunning()) { "Background sync did not start" }
@@ -69,9 +83,138 @@ class CompanionInstrumentedChecks : Instrumentation() {
             targetContext.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             SystemClock.sleep(1200)
             check(CompanionService.isRunning()) { "Background sync stopped on Home" }
-            finish(Activity.RESULT_OK,Bundle().apply { putString("stream","MediaSession, timed lyrics, 4 frames, and background-service smoke passed\n") })
+            finish(Activity.RESULT_OK,Bundle().apply { putString("stream","MediaSession, media notifications, playback transitions, timed lyrics, RLE4, and background sync passed\n") })
         } catch (e: Throwable) {
             finish(Activity.RESULT_CANCELED,Bundle().apply { putString("stream",e.stackTraceToString()) })
         } finally { runOnMainSync { session?.release() } }
+    }
+
+    private fun checkConnectedMedia() {
+        val activity = startActivitySync(Intent(targetContext,CompanionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        var fixture: MediaSession? = null
+        try {
+            runOnMainSync {
+                fixture = MediaSession(targetContext,"companion-wifi-e2e").apply {
+                    setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,"长路 · 实板测试")
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST,"测试歌手")
+                        .putString("android.media.metadata.LYRICS","[00:00]第一句歌词\n[00:03]暂停时的歌词").build())
+                    setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING,1000,0f).build())
+                    isActive=true
+                }
+            }
+            awaitMusic("Live playback and first lyric",18000) {
+                it.title == "长路 · 实板测试" && it.line == "第一句歌词" && it.playback == CompanionMusic.Playback.PLAYING
+            }
+            check(CompanionService.linkStatus.startsWith("Wi-Fi")) { CompanionService.linkStatus }
+            SystemClock.sleep(4000)
+            runOnMainSync { fixture?.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED,3100,0f).build()) }
+            awaitMusic("Live pause and later lyric") { it.line == "暂停时的歌词" && it.playback == CompanionMusic.Playback.PAUSED }
+            SystemClock.sleep(4000)
+            check(CompanionService.linkStatus.startsWith("Wi-Fi")) { CompanionService.linkStatus }
+        } finally {
+            runOnMainSync { fixture?.release(); activity.finish() }
+        }
+    }
+
+    private fun awaitMusic(description: String, timeoutMs: Long = 5000, expected: (CompanionMusic.State) -> Boolean): CompanionMusic.State {
+        var state = CompanionMusic.State()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            runOnMainSync { state = CompanionMusic.refresh(targetContext) }
+            if (expected(state)) return state
+            SystemClock.sleep(100)
+        }
+        error("$description. Last state: $state")
+    }
+
+    private fun verifyMusicNotification(session: MediaSession) {
+        val manager = targetContext.getSystemService(NotificationManager::class.java)
+        val channel = "companion-music-test"
+        manager.createNotificationChannel(NotificationChannel(channel,"Companion music test",NotificationManager.IMPORTANCE_LOW))
+        fun media(title: String, artist: String) = Notification.Builder(targetContext,channel)
+            .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText(artist)
+            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)).build()
+        fun lyric(title: String, text: String) = Notification.Builder(targetContext,channel)
+            .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title)
+            .addExtras(Bundle().apply { putCharSequence("lyrics",text) }).build()
+
+        try {
+            runOnMainSync {
+                session.setMetadata(MediaMetadata.Builder().build())
+                session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING,1600,0f).build())
+                manager.notify(501,media("通知歌名","通知歌手"))
+                manager.notify(502,lyric("通知歌名","[00:01]来自媒体通知的歌词\n[00:03]跳转后显示这一句"))
+            }
+            // Instrumentation restarts the target process. Android can defer rebinding its listener.
+            val playing = awaitMusic("MediaStyle title, artist and separate timed lyrics must sync",18000) {
+                it.title == "通知歌名" && it.artist == "通知歌手" && it.line == "来自媒体通知的歌词" && it.playback == CompanionMusic.Playback.PLAYING
+            }
+            runOnMainSync {
+                manager.notify(503,Notification.Builder(targetContext,channel).setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("同应用的普通通知").setContentText("这段正文不是歌词").build())
+                session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED,3400,0f).build())
+            }
+            val paused = awaitMusic("Pause and seek must update while an unrelated notification stays posted") {
+                it.title == playing.title && it.line == "跳转后显示这一句" && it.playback == CompanionMusic.Playback.PAUSED && it.positionMs == 3400L
+            }
+            runOnMainSync {
+                manager.cancel(503)
+                session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED,3900,0f).build())
+            }
+            awaitMusic("Removing an unrelated notification must preserve lyric and media entries") { it == paused.copy(positionMs=3900) }
+            val playingFrame = musicFrame(playing)
+            val pausedFrame = musicFrame(paused)
+            check(!playingFrame.contentEquals(pausedFrame)) { "New lyric and playback status must redraw the wire frame" }
+            val statusOnlyFrame = musicFrame(playing.copy(playback=CompanionMusic.Playback.PAUSED))
+            check(!playingFrame.contentEquals(statusOnlyFrame)) { "A playback-only change must redraw the wire frame" }
+
+            runOnMainSync {
+                session.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,"新歌曲")
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,"新歌手").build())
+                session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_BUFFERING,0,0f).build())
+            }
+            awaitMusic("Display metadata must supersede the previous notification and discard its lyrics") {
+                it.title == "新歌曲" && it.artist == "新歌手" && it.line.isEmpty() && it.playback == CompanionMusic.Playback.BUFFERING
+            }
+            runOnMainSync { session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED,0,0f).build()) }
+            awaitMusic("Stopped must not be shown as paused") { it.title == "新歌曲" && it.playback == CompanionMusic.Playback.STOPPED }
+        } finally {
+            manager.cancel(501)
+            manager.cancel(502)
+            manager.cancel(503)
+        }
+    }
+
+    private fun musicFrame(state: CompanionMusic.State): ByteArray {
+        val operations = mutableListOf<JSONObject>()
+        val device = DeviceTransport { method, uri, body ->
+            check(method == "POST" && uri == "/api/companion" && body != null && body.getInt("slot") == 0)
+            operations += body
+            ""
+        }
+        val bitmap = CompanionFrame.music(320,360,state)
+        try {
+            CompanionFrame.send(device, 0, bitmap, { false }, musicPlayback = state.playback)
+        } finally { bitmap.recycle() }
+        val begin = operations.first()
+        check(begin.getString("op") == "begin" && begin.getInt("width") == 320 && begin.getInt("height") == 360)
+        val commit = operations.last()
+        check(commit.getString("op") == "commit" && commit.getInt("frame") == begin.getInt("frame"))
+        when (state.playback) {
+            CompanionMusic.Playback.PLAYING -> check(commit.getBoolean("playing"))
+            CompanionMusic.Playback.PAUSED, CompanionMusic.Playback.STOPPED -> check(!commit.getBoolean("playing"))
+            else -> check(!commit.has("playing"))
+        }
+        val hex = buildString {
+            for (chunk in operations.drop(1).dropLast(1)) {
+                check(chunk.getString("op") == "chunk" && chunk.getInt("frame") == begin.getInt("frame"))
+                check(chunk.getInt("offset") * 2 == length)
+                val data = chunk.getString("data")
+                check(data.length in 2..256)
+                append(data)
+            }
+        }
+        check(hex.isNotEmpty())
+        return hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     }
 }
