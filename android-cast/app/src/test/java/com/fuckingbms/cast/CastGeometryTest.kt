@@ -18,6 +18,53 @@ class CastGeometryTest {
         assertEquals(layout.dst, panelRectForMedia(layout.dst, panel, panel))
     }
 
+    @Test fun touchUsesTheAcknowledgedSourceAfterPhoneRotation() {
+        val panel = CastTarget(3, 480, 320)
+        val media = CastTarget(3, 240, 160)
+        val portrait = CastCaptureSpec(CastSourceDisplay(1080, 2400, 0, CaptureInsets.ZERO), panel, media)
+        val landscape = CastCaptureSpec(CastSourceDisplay(2400, 1080, 1, CaptureInsets.ZERO), panel, media)
+        val inverted = portrait.copy(source = portrait.source.copy(rotation = 2))
+        val touch = CastTouchState()
+        val portraitLayout = layoutFor(portrait)
+        val landscapeLayout = layoutFor(landscape)
+        val down = TouchEvent(CastProtocol.INPUT_PHASE_DOWN, 240, 160)
+        val up = TouchEvent(CastProtocol.INPUT_PHASE_UP, 240, 160)
+
+        touch.reset(portrait)
+        touch.acknowledge(portrait, portraitLayout)
+        assertNull(touch.update(down))
+        assertEquals(CastMappedGesture(540 to 1200, 540 to 1200, true), touch.update(up))
+        touch.update(down)
+
+        touch.reset(landscape)
+        touch.acknowledge(portrait, portraitLayout)
+        touch.update(down)
+        assertNull(touch.update(up))
+        touch.acknowledge(landscape, landscapeLayout)
+        assertNull(touch.update(up))
+        touch.update(down)
+        val swipe = touch.update(up.copy(x = 300))
+        assertEquals(CastMappedGesture(1200 to 540, 1500 to 540, false), swipe)
+        assertEquals(3, landscape.media.rotation)
+        assertEquals(3, inverted.media.rotation)
+
+        touch.reset(inverted)
+        touch.acknowledge(inverted, layoutFor(inverted))
+        touch.update(down.copy(x = 20))
+        assertNull(touch.update(up))
+        touch.update(down)
+        assertEquals(CastMappedGesture(540 to 1200, 540 to 1200, true), touch.update(up))
+    }
+
+    private fun layoutFor(spec: CastCaptureSpec): CastTouchGeometry {
+        val source = spec.source
+        val media = spec.media
+        val layout = castLayoutFor(source.width, source.height, source.width, source.height,
+            source.insets, media.width, media.height)
+        return CastTouchGeometry(source.width, source.height, source.width, source.height,
+            layout.copy(dst = panelRectForMedia(layout.dst, media, spec.panel)))
+    }
+
     /* 2400x1080 phone (20:9) captured into a 480x320 panel (3:2). */
     private fun widePhoneLayout() = castLayoutFor(
         imageWidth = 712,

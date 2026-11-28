@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -18,6 +19,7 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -26,28 +28,29 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.view.Display
+import android.view.WindowInsets
 import android.view.WindowManager
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import kotlin.concurrent.thread
-import kotlin.math.abs
 import kotlin.math.ceil
 
 private const val CAST_METRICS_LOG_WINDOW_NANOS = 5_000_000_000L
 private const val CAST_HEARTBEAT_INTERVAL_NANOS = 2_000_000_000L
 private const val CAST_ACK_TIMEOUT_NANOS = 4_000_000_000L
 private const val CAST_SOCKET_IDLE_CHECK_MS = 1_000
-/* Panel-space movement below this is treated as a tap rather than a swipe. */
-private const val TOUCH_TAP_SLOP_PX = 12
+private const val CAST_CONFIG_TIMEOUT_MS = 1_500
 
 internal data class CaptureInsets(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     companion object { val ZERO = CaptureInsets(0, 0, 0, 0) }
@@ -62,16 +65,17 @@ class CastService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var displayManager: DisplayManager? = null
-    private var castInfo: CastInfo? = null
     private lateinit var castProfile: CastProfile
     private var captureWidth = 0
     private var captureHeight = 0
-    private var displayWidth = 0
-    private var displayHeight = 0
-    private var cropInsets = CaptureInsets.ZERO
+    private var legacyCropInsets = CaptureInsets.ZERO
+    private var legacyCropRotation = 0
     @Volatile private var running = false
     private val frameAvailable = Object()
     private var latest: CapturedFrame? = null
+    private var panelTarget: CastTarget? = null
+    private var captureSpec: CastCaptureSpec? = null
+    private val touch = CastTouchState()
     @Volatile private var socket: CastSocket? = null
     private var failed = false
     private var captureSequence = 0L
@@ -83,9 +87,6 @@ class CastService : Service() {
     private var targetCanvas: Canvas? = null
     private val jpegBuffer = ByteArrayOutputStream(64 * 1024)
     private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    @Volatile private var touchGeometry: CastTouchGeometry? = null
-    private var touchStart: TouchEvent? = null
-    private var touchLast: TouchEvent? = null
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
@@ -95,6 +96,10 @@ class CastService : Service() {
         }
     }
     private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            captureHandler?.post { configureCapture() }
+        }
+
         override fun onStop() {
             stopCapture()
             socket?.close()
@@ -111,7 +116,7 @@ class CastService : Service() {
         val info = intent.castInfo() ?: return START_NOT_STICKY
         val result = intent.getIntExtra("result", 0); val grant = intent.getParcelableExtra<Intent>("grant") ?: return START_NOT_STICKY
         val host = intent.getStringExtra("host") ?: return START_NOT_STICKY
-        cropInsets = CaptureInsets(
+        legacyCropInsets = CaptureInsets(
             intent.getIntExtra("inset_left", 0),
             intent.getIntExtra("inset_top", 0),
             intent.getIntExtra("inset_right", 0),
@@ -123,7 +128,6 @@ class CastService : Service() {
         }
         failed = false
         captureSequence = 0L
-        castInfo = info
         val profile = CastOptions(
             resolution = intent.getStringExtra("stream_resolution") ?: "auto",
             fps = intent.getIntExtra("stream_fps", 0),
@@ -137,29 +141,43 @@ class CastService : Service() {
         captureThread = HandlerThread("bms-cast-capture").also { it.start() }
         captureHandler = Handler(requireNotNull(captureThread).looper)
         displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        legacyCropRotation = displayManager!!.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
         displayManager!!.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
-        captureHandler!!.post { configureCapture() }
         thread(name = "bms-cast", isDaemon = true) { transmit(host, info, profile) }
         return START_NOT_STICKY
     }
 
     @Suppress("DEPRECATION")
-    private fun captureSize(): Pair<Int, Int> {
-        val display = (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay
-        return display.width.coerceAtLeast(1) to display.height.coerceAtLeast(1)
+    private fun captureDisplay(): CastSourceDisplay {
+        val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val rotation = manager.defaultDisplay.rotation
+        if (Build.VERSION.SDK_INT >= 30) {
+            val metrics = manager.maximumWindowMetrics
+            val bars = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            return CastSourceDisplay(
+                metrics.bounds.width(), metrics.bounds.height(), rotation,
+                CaptureInsets(bars.left, bars.top, bars.right, bars.bottom),
+            )
+        }
+        val size = Point().also { manager.defaultDisplay.getRealSize(it) }
+        val insets = if (rotation == legacyCropRotation) legacyCropInsets else CaptureInsets.ZERO
+        return CastSourceDisplay(size.x, size.y, rotation, insets)
     }
 
     private fun configureCapture() {
         if (!running) return
-        val info = castInfo ?: return
-        val (sourceWidth, sourceHeight) = captureSize()
-        displayWidth = sourceWidth
-        displayHeight = sourceHeight
-        val panel = info.targetFor(sourceWidth, sourceHeight)
-        val (width, height) = captureSizeFor(sourceWidth, sourceHeight, castProfile.mediaTarget(panel))
-        if (width == captureWidth && height == captureHeight && reader != null) return
+        val panel = synchronized(frameAvailable) { panelTarget } ?: return
+        val source = captureDisplay()
+        val spec = CastCaptureSpec(source, panel, castProfile.mediaTarget(panel))
+        synchronized(frameAvailable) {
+            if (!running || panel != panelTarget || spec == captureSpec) return
+            captureSpec = spec
+            latest = null
+            touch.reset(spec)
+        }
+        val (width, height) = captureSizeFor(source.width, source.height, spec.media)
         val next = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        next.setOnImageAvailableListener({ consumeImage(it, info) }, captureHandler)
+        next.setOnImageAvailableListener({ consumeImage(it, spec) }, captureHandler)
         val display = virtualDisplay
         if (display == null) {
             virtualDisplay = projection?.createVirtualDisplay(
@@ -181,7 +199,9 @@ class CastService : Service() {
                 return
             }
         } else {
-            display.resize(width, height, resources.displayMetrics.densityDpi)
+            if (width != captureWidth || height != captureHeight) {
+                display.resize(width, height, resources.displayMetrics.densityDpi)
+            }
             display.setSurface(next.surface)
         }
         val previous = reader
@@ -189,12 +209,12 @@ class CastService : Service() {
         captureWidth = width
         captureHeight = height
         captureCadence = CastCaptureCadence(castProfile.captureFps)
-        synchronized(frameAvailable) { latest = null }
+        Log.i("CastService", "[cast] capture source=${source.width}x${source.height} source_rotation=${source.rotation} recording=${width}x$height panel_rotation=${spec.panel.rotation}")
         previous?.setOnImageAvailableListener(null, null)
         previous?.close()
     }
 
-    private fun consumeImage(source: ImageReader, info: CastInfo) {
+    private fun consumeImage(source: ImageReader, spec: CastCaptureSpec) {
         if (!running || source !== reader) return
         try {
             val image = source.acquireLatestImage() ?: return
@@ -207,8 +227,8 @@ class CastService : Service() {
                 imageHeight = it.height
                 copyCapturePixels(it) ?: return
             }
-            val panel = info.targetFor(imageWidth, imageHeight)
-            val target = castProfile.mediaTarget(panel)
+            val target = spec.media
+            val display = spec.source
             val output = bitmap(targetBitmap, target.width, target.height)
             if (output !== targetBitmap) {
                 targetBitmap = output
@@ -217,18 +237,18 @@ class CastService : Service() {
             val layout = castLayoutFor(
                 imageWidth = imageWidth,
                 imageHeight = imageHeight,
-                sourceWidth = displayWidth,
-                sourceHeight = displayHeight,
-                insets = cropInsets,
+                sourceWidth = display.width,
+                sourceHeight = display.height,
+                insets = display.insets,
                 targetWidth = target.width,
                 targetHeight = target.height,
             )
             val geometry = CastTouchGeometry(
                 imageWidth = imageWidth,
                 imageHeight = imageHeight,
-                sourceWidth = displayWidth,
-                sourceHeight = displayHeight,
-                layout = layout.copy(dst = panelRectForMedia(layout.dst, target, panel)),
+                sourceWidth = display.width,
+                sourceHeight = display.height,
+                layout = layout.copy(dst = panelRectForMedia(layout.dst, target, spec.panel)),
             )
             /* Fit, don't fill: the phone picture stays complete and the panel letterboxes. */
             targetCanvas!!.drawColor(Color.BLACK)
@@ -242,7 +262,7 @@ class CastService : Service() {
             val encoded = compressJpeg(output) ?: return
             val frame = CapturedFrame(
                 id = ++captureSequence,
-                target = target,
+                capture = spec,
                 jpeg = encoded.bytes,
                 quality = encoded.quality,
                 capturedAtNanos = capturedAtNanos,
@@ -251,7 +271,7 @@ class CastService : Service() {
                 geometry = geometry,
             )
             synchronized(frameAvailable) {
-                if (!running) return
+                if (!running || spec !== captureSpec || spec.panel != panelTarget) return
                 latest = frame
                 frameAvailable.notifyAll()
             }
@@ -308,34 +328,17 @@ class CastService : Service() {
         return null
     }
 
-    /** Turns device touch samples into phone input; the cast pipeline is the inverse map. */
+    /** 将 ESP 已显示画面上的触点映射回手机坐标。 */
     private fun handleTouch(event: TouchEvent) {
-        when (event.phase) {
-            CastProtocol.INPUT_PHASE_DOWN -> {
-                touchStart = event
-                touchLast = event
+        synchronized(frameAvailable) {
+            val (from, to, tap) = touch.update(event) ?: return
+            val injected = if (tap) {
+                CastAccessibilityService.tap(from.first, from.second)
+            } else {
+                CastAccessibilityService.swipe(from.first, from.second, to.first, to.second)
             }
-            CastProtocol.INPUT_PHASE_MOVE -> touchLast = event
-            CastProtocol.INPUT_PHASE_UP -> {
-                val start = touchStart
-                touchStart = null
-                touchLast = null
-                if (start != null) injectTouch(start, event)
-            }
+            if (!injected) Log.i("CastService", "[cast] touch injection unavailable")
         }
-    }
-
-    private fun injectTouch(start: TouchEvent, end: TouchEvent) {
-        val geometry = touchGeometry ?: return
-        val from = geometry.toScreen(start.x, start.y) ?: return
-        val to = geometry.toScreen(end.x, end.y) ?: return
-        val moved = abs(start.x - end.x) + abs(start.y - end.y)
-        val injected = if (moved <= TOUCH_TAP_SLOP_PX) {
-            CastAccessibilityService.tap(from.first, from.second)
-        } else {
-            CastAccessibilityService.swipe(from.first, from.second, to.first, to.second)
-        }
-        if (!injected) Log.i("CastService", "[cast] touch injection unavailable")
     }
 
     private fun awaitFrame(
@@ -362,9 +365,7 @@ class CastService : Service() {
         val window = CastAckWindow<SentCastFrame>(info.sendWindow)
         val metrics = CastSenderMetrics()
         var receiverFailure: Exception? = null
-        touchGeometry = null
-        touchStart = null
-        touchLast = null
+        synchronized(frameAvailable) { touch.reset(captureSpec?.takeIf { it.panel == panelTarget }) }
 
         fun record(receipt: CastAckWindow.Receipt<SentCastFrame>?) {
             if (receipt == null) return
@@ -377,7 +378,7 @@ class CastService : Service() {
                     when (val inbound = connection.readFrame()) {
                         is CastInbound.Ack -> synchronized(frameAvailable) {
                             record(window.acknowledge(inbound.sequence, SystemClock.elapsedRealtimeNanos()) {
-                                touchGeometry = it.geometry
+                                touch.acknowledge(it.capture, it.geometry)
                             })
                             frameAvailable.notifyAll()
                         }
@@ -432,10 +433,18 @@ class CastService : Service() {
                     copyScaleNanos = frame.encodeStartedAtNanos - frame.capturedAtNanos,
                     encodeNanos = frame.encodeNanos,
                     sentAtNanos = sentAtNanos,
+                    capture = frame.capture,
                     geometry = frame.geometry,
                 )
                 // 先登记序号。即使 ACK 比 write 返回更早，读线程仍能确认这一帧。
-                synchronized(frameAvailable) { window.reserve(sequence, sentAtNanos, sent) }
+                val reserved = synchronized(frameAvailable) {
+                    if (!running || frame.capture !== captureSpec || frame.capture.panel != panelTarget) {
+                        return@synchronized false
+                    }
+                    window.reserve(sequence, sentAtNanos, sent)
+                    true
+                }
+                if (!reserved) continue
                 val wireBytes = connection.sendJpeg(sequence, frame)
                 val writtenAtNanos = SystemClock.elapsedRealtimeNanos()
                 synchronized(frameAvailable) {
@@ -460,6 +469,9 @@ class CastService : Service() {
     private fun stopCapture() = synchronized(frameAvailable) {
         running = false
         latest = null
+        panelTarget = null
+        captureSpec = null
+        touch.reset(null)
         frameAvailable.notifyAll()
     }
 
@@ -472,7 +484,17 @@ class CastService : Service() {
                 CastSocket(host).use { connection ->
                     socket = connection
                     if (!running) return
-                    Log.i("CastService", "[cast] connected attempt=$attempt host=$host window=${info.sendWindow} " +
+                    val panel = info.targetForPanelRotation(readCastPanelRotation(host))
+                    synchronized(frameAvailable) {
+                        if (!running) return
+                        if (panel != panelTarget) {
+                            panelTarget = panel
+                            latest = null
+                            touch.reset(null)
+                        }
+                    }
+                    captureHandler?.post { configureCapture() }
+                    Log.i("CastService", "[cast] connected attempt=$attempt host=$host rotation=${panel.rotation} window=${info.sendWindow} " +
                         "capture_fps=${profile.captureFps} jpeg=${profile.mediaTargets.joinToString { "${it.width}x${it.height}" }} " +
                         "target_kbps=${profile.targetKbps}")
                     report(STATE_STREAMING)
@@ -515,10 +537,6 @@ class CastService : Service() {
         captureHandler = null
         captureThread?.quitSafely()
         captureThread = null
-        castInfo = null
-        touchGeometry = null
-        touchStart = null
-        touchLast = null
         projection?.unregisterCallback(projectionCallback)
         projection?.stop()
         projection = null
@@ -576,10 +594,13 @@ class CastService : Service() {
 
 internal fun captureSizeFor(sourceWidth: Int, sourceHeight: Int, target: CastTarget): Pair<Int, Int> {
     require(sourceWidth > 0 && sourceHeight > 0)
-    val scale = maxOf(
-        target.width.toDouble() / sourceWidth,
-        target.height.toDouble() / sourceHeight,
-    )
+    // 横竖不同时也按手机方向采集，避免为了黑边增大中间图像。
+    val (width, height) = if ((sourceWidth > sourceHeight) == target.landscape) {
+        target.width to target.height
+    } else {
+        target.height to target.width
+    }
+    val scale = maxOf(width.toDouble() / sourceWidth, height.toDouble() / sourceHeight)
     return ceil(sourceWidth * scale).toInt() to ceil(sourceHeight * scale).toInt()
 }
 
@@ -668,7 +689,7 @@ private data class EncodedJpeg(val bytes: ByteArray, val quality: Int)
 
 private data class CapturedFrame(
     val id: Long,
-    val target: CastTarget,
+    val capture: CastCaptureSpec,
     val jpeg: ByteArray,
     val quality: Int,
     val capturedAtNanos: Long,
@@ -686,6 +707,7 @@ private data class SentCastFrame(
     val copyScaleNanos: Long,
     val encodeNanos: Long,
     val sentAtNanos: Long,
+    val capture: CastCaptureSpec,
     val geometry: CastTouchGeometry,
 ) {
     var wireBytes: Int = 0
@@ -776,6 +798,24 @@ private fun Intent.castInfo(): CastInfo? = runCatching {
     )
 }.getOrNull()
 
+private fun readCastPanelRotation(host: String): Int {
+    // 在握手完成后读取。ESP 投屏期间会暂停应用屏幕设置。
+    val url = URI("http://$host/api/config").toURL()
+    val connection = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+        connectTimeout = CAST_CONFIG_TIMEOUT_MS
+        readTimeout = CAST_CONFIG_TIMEOUT_MS
+        instanceFollowRedirects = false
+        useCaches = false
+        setRequestProperty("Connection", "close")
+    }
+    return try {
+        check(connection.responseCode == HttpURLConnection.HTTP_OK) { "无法读取设备屏幕方向" }
+        connection.inputStream.bufferedReader().use { parseCastPanelRotation(it.readText()) }
+    } finally {
+        connection.disconnect()
+    }
+}
+
 private class CastSocket(host: String) : Closeable {
     private val endpoint = URI("http://$host")
     private val socket = Socket()
@@ -811,7 +851,7 @@ private class CastSocket(host: String) : Closeable {
     }
 
     fun sendJpeg(sequence: Int, frame: CapturedFrame): Int {
-        val length = CastProtocol.writeMaskedJpeg(packet, random.nextInt(), sequence, frame.target.rotation, frame.jpeg)
+        val length = CastProtocol.writeMaskedJpeg(packet, random.nextInt(), sequence, frame.capture.media.rotation, frame.jpeg)
         output.write(packet, 0, length)
         return length
     }

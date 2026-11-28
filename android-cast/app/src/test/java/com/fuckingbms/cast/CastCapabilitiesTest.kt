@@ -25,14 +25,14 @@ class CastCapabilitiesTest {
             """.trimIndent(),
         )
 
-        assertEquals(CastTarget(1, 480, 320), info.targetFor(2400, 1080))
-        assertEquals(CastTarget(0, 320, 480), info.targetFor(1080, 2400))
+        assertEquals(CastTarget(1, 480, 320), info.targetForPanelRotation(1))
+        assertEquals(CastTarget(0, 320, 480), info.targetForPanelRotation(0))
         assertEquals(80, info.jpegQuality)
         assertEquals(CastProtocol.DEFAULT_JPEG_QUALITY, info.jpegQuality)
         assertEquals(262_144, info.maxFrameBytes)
         assertEquals(1, info.sendWindow)
         assertEquals(20, info.captureFps)
-        assertEquals(CastTarget(1, 480, 320), info.mediaTarget(info.targetFor(2400, 1080)))
+        assertEquals(CastTarget(1, 480, 320), info.mediaTarget(info.targetForPanelRotation(1)))
     }
 
     @Test fun choosesPipelineSizeForRotationAndPreservesPanelCoordinates() {
@@ -42,8 +42,8 @@ class CastCapabilitiesTest {
                 .replace("\"height\": 480}", "\"height\": 480, \"pipeline_frame_width\": 160, \"pipeline_frame_height\": 240}")
                 .replace("\"height\": 320}", "\"height\": 320, \"pipeline_frame_width\": 240, \"pipeline_frame_height\": 160}"),
         )
-        val portrait = info.targetFor(1080, 2400)
-        val landscape = info.targetFor(2400, 1080)
+        val portrait = info.targetForPanelRotation(0)
+        val landscape = info.targetForPanelRotation(1)
         assertEquals(4, info.sendWindow)
         assertEquals(35, info.captureFps)
         assertEquals(20, info.targetFps)
@@ -54,9 +54,27 @@ class CastCapabilitiesTest {
         assertEquals(160 to 356, captureSizeFor(1080, 2400, info.mediaTarget(portrait)))
     }
 
+    @Test fun usesAllConfiguredPanelDirectionsWithNativeAndReducedFrames() {
+        val info = CastInfo.parse(validJson()).let { original ->
+            original.copy(pipelineFrames = 4, pipelineFps = 35, orientations = original.orientations.map {
+                it.copy(pipelineFrameWidth = it.width / 2, pipelineFrameHeight = it.height / 2)
+            })
+        }
+        val names = listOf("portrait", "landscape", "inverted_portrait", "inverted_landscape")
+        for ((rotation, name) in names.withIndex()) {
+            val panel = info.targetForPanelRotation(parseCastPanelRotation("""{"display_rotation":"$name"}"""))
+            val (width, height) = if (rotation % 2 == 0) 320 to 480 else 480 to 320
+            assertEquals(CastTarget(rotation, width, height, width / 2, height / 2), panel)
+            assertEquals(CastTarget(rotation, width / 2, height / 2), CastOptions().profile(info).mediaTarget(panel))
+            assertEquals(panel, CastOptions(resolution = "native").profile(info).mediaTarget(panel))
+        }
+        assertThrows(IllegalStateException::class.java) { parseCastPanelRotation("""{"display_rotation":"unknown"}""") }
+        assertThrows(IllegalStateException::class.java) { parseCastPanelRotation("{}") }
+    }
+
     @Test fun requiresBothPipelineFieldsAndClampsAdvertisedLimits() {
         val legacy = CastInfo.parse(validJson())
-        val panel = legacy.targetFor(480, 320).copy(pipelineFrameWidth = 240, pipelineFrameHeight = 160)
+        val panel = legacy.targetForPanelRotation(1).copy(pipelineFrameWidth = 240, pipelineFrameHeight = 160)
         for (partial in listOf(legacy.copy(pipelineFrames = 4), legacy.copy(pipelineFps = 35))) {
             assertEquals(1, partial.sendWindow)
             assertEquals(20, partial.captureFps)
@@ -107,6 +125,8 @@ class CastCapabilitiesTest {
         assertEquals(712 to 320, captureSizeFor(2400, 1080, CastTarget(1, 480, 320)))
         assertEquals(320 to 712, captureSizeFor(1080, 2400, CastTarget(0, 320, 480)))
         assertEquals(270 to 480, captureSizeFor(1080, 1920, CastTarget(0, 270, 480)))
+        assertEquals(320 to 712, captureSizeFor(1080, 2400, CastTarget(3, 480, 320)))
+        assertEquals(712 to 320, captureSizeFor(2400, 1080, CastTarget(2, 320, 480)))
     }
 
     @Test fun rejectsV3Capabilities() {

@@ -49,6 +49,27 @@ class UpdateApiTest {
         assertEquals("最新版本，建议升级", release?.note)
     }
 
+    @Test fun verifiesApkBytesAgainstTheCatalog() {
+        val release = UpdateApi.parseApkRelease(
+            """{"versionCode":14,"versionName":"0.4.10","url":"/apk/two-wheel-control-0.4.10.apk","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}""",
+        )!!
+        val file = java.io.File.createTempFile("apk-test", ".apk")
+        try {
+            file.writeText("abc")
+            UpdateApi.verifyApkDownload(release, file)
+            file.writeText("xyz")
+            org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                UpdateApi.verifyApkDownload(release, file)
+            }
+            file.writeText("abcd")
+            org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                UpdateApi.verifyApkDownload(release, file)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun rejectsApkManifestWithoutUrl() {
         assertNull(UpdateApi.parseApkRelease("""{"versionCode":2,"versionName":"0.2.0","url":""}"""))
     }

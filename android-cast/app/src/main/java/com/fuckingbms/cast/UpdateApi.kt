@@ -50,6 +50,7 @@ internal object UpdateApi {
             url = value.optString("url", ""),
             size = value.optLong("size", 0L),
             note = value.optString("note", ""),
+            sha256 = value.optString("sha256", ""),
         ).takeIf { it.url.isNotBlank() && it.versionCode > 0 && it.versionName.isNotBlank() }
     }
 
@@ -83,6 +84,26 @@ internal object UpdateApi {
         }
     }
 
+    fun verifyApkDownload(release: ApkRelease, apk: File) {
+        if (release.size > 0 && apk.length() != release.size) {
+            throw IOException("安装包大小与更新清单不一致，请重试")
+        }
+        if (release.sha256.isBlank()) return
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        apk.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var count = input.read(buffer)
+            while (count != -1) {
+                digest.update(buffer, 0, count)
+                count = input.read(buffer)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!actual.equals(release.sha256, ignoreCase = true)) {
+            throw IOException("安装包校验失败，请重试或切换下载源")
+        }
+    }
+
     /** 下载文件到 dest；onProgress 回调 0..100 百分比。 */
     fun downloadFile(url: String, dest: File, onProgress: (Int) -> Unit) {
         val connection = (URL(resolve(BASE_URL, url)).openConnection() as HttpURLConnection).apply {
@@ -90,6 +111,7 @@ internal object UpdateApi {
             readTimeout = READ_TIMEOUT_MS
             useCaches = false
             setRequestProperty("Accept", "application/octet-stream")
+            setRequestProperty("Cache-Control", "no-cache")
         }
         try {
             val code = connection.responseCode
@@ -153,6 +175,7 @@ internal data class ApkRelease(
     val url: String,
     val size: Long,
     val note: String,
+    val sha256: String = "",
 )
 
 internal data class FirmwareRelease(

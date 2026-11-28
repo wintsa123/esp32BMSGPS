@@ -1,9 +1,14 @@
 package com.fuckingbms.cast
 
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+internal data class CastSourceDisplay(val width: Int, val height: Int, val rotation: Int, val insets: CaptureInsets)
+
+internal data class CastCaptureSpec(val source: CastSourceDisplay, val panel: CastTarget, val media: CastTarget)
 
 /**
  * Where one cast frame lands on the panel.
@@ -92,5 +97,40 @@ internal data class CastTouchGeometry(
         val screenX = (imageX * sourceWidth / imageWidth).toInt().coerceIn(0, sourceWidth - 1)
         val screenY = (imageY * sourceHeight / imageHeight).toInt().coerceIn(0, sourceHeight - 1)
         return screenX to screenY
+    }
+}
+
+private const val TOUCH_TAP_SLOP_PX = 12
+
+internal data class CastMappedGesture(val from: Pair<Int, Int>, val to: Pair<Int, Int>, val tap: Boolean)
+
+internal class CastTouchState {
+    private var capture: CastCaptureSpec? = null
+    private var geometry: CastTouchGeometry? = null
+    private var start: TouchEvent? = null
+
+    fun reset(next: CastCaptureSpec?) {
+        capture = next
+        geometry = null
+        start = null
+    }
+
+    fun acknowledge(frame: CastCaptureSpec, layout: CastTouchGeometry) {
+        // 旧采集画面的迟到 ACK 不能恢复旋转前的坐标。
+        if (frame === capture) geometry = layout
+    }
+
+    fun update(event: TouchEvent): CastMappedGesture? {
+        val layout = geometry ?: return null
+        if (event.phase == CastProtocol.INPUT_PHASE_DOWN) {
+            start = event.takeIf { layout.toScreen(it.x, it.y) != null }
+        }
+        if (event.phase != CastProtocol.INPUT_PHASE_UP) return null
+        val down = start ?: return null
+        start = null
+        val from = layout.toScreen(down.x, down.y) ?: return null
+        val to = layout.toScreen(event.x, event.y) ?: return null
+        val moved = abs(down.x - event.x) + abs(down.y - event.y)
+        return CastMappedGesture(from, to, tap = moved <= TOUCH_TAP_SLOP_PX)
     }
 }

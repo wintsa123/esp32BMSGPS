@@ -240,6 +240,15 @@ class CompanionInstrumentedChecks : Instrumentation() {
             }
             awaitMusic("Removing an unrelated notification must preserve lyric and media entries") { it == paused.copy(positionMs=3900) }
             val playingFrame = musicFrame(playing)
+            val compactFrame = musicFrame(playing, overBle = true)
+            check((compactFrame.size + 127) / 128 < (playingFrame.size + 127) / 128) {
+                "A representative music frame must use fewer BLE requests"
+            }
+            android.util.Log.i("CompanionFrameCheck", "Portrait RLE4 full=${playingFrame.size}, BLE=${compactFrame.size}")
+            val fullLandscape = musicFrame(playing, width = 480, height = 200)
+            val compactLandscape = musicFrame(playing, overBle = true, width = 480, height = 200)
+            check((compactLandscape.size + 127) / 128 < (fullLandscape.size + 127) / 128)
+            android.util.Log.i("CompanionFrameCheck", "Landscape RLE4 full=${fullLandscape.size}, BLE=${compactLandscape.size}")
             val pausedFrame = musicFrame(paused)
             check(!playingFrame.contentEquals(pausedFrame)) { "New lyric and playback status must redraw the wire frame" }
             val statusOnlyFrame = musicFrame(playing.copy(playback=CompanionMusic.Playback.PAUSED))
@@ -253,28 +262,43 @@ class CompanionInstrumentedChecks : Instrumentation() {
             awaitMusic("Display metadata must supersede the previous notification and discard its lyrics") {
                 it.title == "新歌曲" && it.artist == "新歌手" && it.line.isEmpty() && it.playback == CompanionMusic.Playback.BUFFERING
             }
+            fun flyme(title: String, flags: Int) = Notification.Builder(targetContext, channel)
+                .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText("新歌手")
+                .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
+                .setTicker("播放器自动提供的歌词").build().apply { this.flags = this.flags or flags }
+            runOnMainSync { manager.notify(504, flyme("上一首歌", 0x3000000)) }
+            SystemClock.sleep(300)
+            awaitMusic("A lyric notification for the previous track must be ignored") { it.title == "新歌曲" && it.line.isEmpty() }
+            runOnMainSync { manager.notify(504, flyme("新歌曲", 0x1000000)) }
+            SystemClock.sleep(300)
+            awaitMusic("A notification without both lyric flags must be ignored") { it.title == "新歌曲" && it.line.isEmpty() }
+            runOnMainSync { manager.notify(504, flyme("新歌曲", 0x3000000)) }
+            awaitMusic("A matching tagged media notification must supply the live lyric") { it.line == "播放器自动提供的歌词" }
             runOnMainSync { session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED,0,0f).build()) }
             awaitMusic("Stopped must not be shown as paused") { it.title == "新歌曲" && it.playback == CompanionMusic.Playback.STOPPED }
         } finally {
             manager.cancel(501)
             manager.cancel(502)
             manager.cancel(503)
+            manager.cancel(504)
         }
     }
 
-    private fun musicFrame(state: CompanionMusic.State): ByteArray {
+    private fun musicFrame(state: CompanionMusic.State, overBle: Boolean = false, width: Int = 320, height: Int = 360): ByteArray {
         val operations = mutableListOf<JSONObject>()
         val device = DeviceTransport { method, uri, body ->
             check(method == "POST" && uri == "/api/companion" && body != null && body.getInt("slot") == 0)
             operations += body
             ""
         }
-        val bitmap = CompanionFrame.music(320,360,state)
-        try {
+        val bitmap = CompanionFrame.music(width, height, state, overBle)
+        val bytes = try {
             CompanionFrame.send(device, 0, bitmap, { false }, musicPlayback = state.playback)
         } finally { bitmap.recycle() }
         val begin = operations.first()
-        check(begin.getString("op") == "begin" && begin.getInt("width") == 320 && begin.getInt("height") == 360)
+        val expectedWidth = if (overBle) width * 3 / 4 else width
+        val expectedHeight = if (overBle) height * 3 / 4 else height
+        check(begin.getString("op") == "begin" && begin.getInt("width") == expectedWidth && begin.getInt("height") == expectedHeight)
         val commit = operations.last()
         check(commit.getString("op") == "commit" && commit.getInt("frame") == begin.getInt("frame"))
         when (state.playback) {
@@ -291,7 +315,7 @@ class CompanionInstrumentedChecks : Instrumentation() {
                 append(data)
             }
         }
-        check(hex.isNotEmpty())
+        check(bytes > 0 && hex.length == bytes * 2)
         return hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     }
 }
