@@ -76,6 +76,12 @@ esp_err_t esp_bms_display_service_publish_snapshot(const esp_bms_dashboard_snaps
 esp_err_t esp_bms_display_service_submit_command(
     const esp_bms_display_service_command_t *command,
     uint32_t timeout_ms);
+/* Queues a JPEG without blocking. The caller owns its buffers until completion. */
+typedef void (*esp_bms_display_service_jpeg_done_t)(void *context, esp_err_t result);
+esp_err_t esp_bms_display_service_queue_jpeg(
+    const esp_bms_display_service_command_t *command,
+    esp_bms_display_service_jpeg_done_t done,
+    void *context);
 esp_err_t esp_bms_display_service_take_action_event(esp_bms_lvgl_action_event_t *event);
 esp_bms_lvgl_data_source_t esp_bms_display_service_stable_data_source(void);
 bool esp_bms_display_service_speed_dashboard_style_available(esp_bms_speed_dashboard_style_t style);

@@ -956,6 +956,9 @@ void speed_page_sync(const esp_bms_dashboard_snapshot_t *snapshot)
             lv_obj_set_x(s_ui.page_transition_music,
                          page_target_scroll_x(ESP_BMS_LVGL_PAGE_MUSIC));
         }
+        const int32_t navigation_x = page_target_scroll_x(ESP_BMS_LVGL_PAGE_NAVIGATION);
+        lv_obj_set_x(s_ui.navigation_page, navigation_x);
+        lv_obj_set_x(s_ui.page_transition_navigation, navigation_x);
         move_to_page(retained_page, false);
         lv_obj_invalidate(s_ui.pages);
     }

@@ -16,27 +16,20 @@ internal class CompanionRiding(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var web: WebView? = null
     private var ready = false
-    private var credentials: Pair<String,String>? = null
     private var serial = 0L
     private var closed = false
     private var pending: Request? = null
     private data class Request(val id: String, val name: String, val data: JSONObject,
         val callback: (Result<Pair<NavPoint,NavRoute>>) -> Unit, var sent: Boolean = false)
-    private val timeout = Runnable { finish(Result.failure(IllegalStateException("骑行规划超时，请检查联网和高德 JS API 配置"))) }
+    private val timeout = Runnable { finish(Result.failure(IllegalStateException("骑行规划超时，请检查手机网络后重试"))) }
 
-    fun request(key: String, securityCode: String, from: NavPoint, destination: NavPoint?, name: String,
+    fun request(from: NavPoint, destination: NavPoint?, name: String,
                 callback: (Result<Pair<NavPoint,NavRoute>>) -> Unit) {
         check(Looper.myLooper() == Looper.getMainLooper())
         check(!closed)
         cancel()
-        if (!listOf(key,securityCode).all { it.matches(Regex("[a-fA-F0-9]{32}")) }) {
-            callback(Result.failure(IllegalArgumentException("请在设置填写正确的高德 JS API Key 和安全密钥"))); return
-        }
-        if (credentials != (key to securityCode)) {
-            web?.destroy(); web=null; ready=false; credentials=key to securityCode
-        }
         val origin=NavGeo.gcj(from)
-        val data=JSONObject().put("id",(++serial).toString()).put("key",key).put("securityCode",securityCode)
+        val data=JSONObject().put("id",(++serial).toString())
             .put("origin",JSONArray(listOf(origin.lon,origin.lat))).put("name",name.take(160))
         destination?.let { data.put("destination",JSONArray(listOf(it.lon,it.lat))) }
         pending=Request(serial.toString(),name,data,callback)
@@ -51,6 +44,7 @@ internal class CompanionRiding(private val context: Context) {
             settings.javaScriptEnabled=true
             settings.allowFileAccess=false; settings.allowContentAccess=false
             settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            val userAgent = settings.userAgentString
             addJavascriptInterface(Bridge(),"BmsRiding")
             webChromeClient=object : WebChromeClient() {
                 override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
@@ -63,10 +57,10 @@ internal class CompanionRiding(private val context: Context) {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                     if (request.url.toString() == PAGE && request.isForMainFrame) {
                         return WebResourceResponse("text/html","UTF-8",200,"OK",mapOf("Content-Security-Policy" to
-                            "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://*.amap.com; connect-src https://*.amap.com; img-src data: https://*.amap.com; style-src 'unsafe-inline'; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'"),context.assets.open("companion-riding.html"))
+                            "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.amap.com; connect-src 'self' https://*.amap.com; img-src data: https://*.amap.com; style-src 'unsafe-inline'; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'"),context.assets.open("companion-riding.html"))
                     }
                     if (request.isForMainFrame || request.method != "GET" || !trustedResource(request.url.toString())) return unavailable()
-                    return resource(request)
+                    return resource(request,userAgent)
                 }
                 override fun onPageFinished(view: WebView, url: String) { if (url == PAGE) { ready=true; dispatch() } }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -82,9 +76,10 @@ internal class CompanionRiding(private val context: Context) {
         }
     }
 
-    private fun resource(request: WebResourceRequest): WebResourceResponse {
-        val connection=CompanionMaps.openConnection(context,request.url.toString())
+    private fun resource(request: WebResourceRequest, userAgent: String): WebResourceResponse {
+        val connection=runCatching { CompanionMaps.openConnection(context,request.url.toString()) }.getOrNull() ?: return unavailable()
         return try {
+            connection.setRequestProperty("User-Agent",userAgent)
             // Keep the SDK's browser identity while choosing an internet network independently of cast Wi-Fi.
             request.requestHeaders.filterKeys { it.equals("User-Agent",true) || it.equals("Referer",true) || it.equals("Origin",true) }
                 .forEach { (name,value) -> connection.setRequestProperty(name,value) }
@@ -145,11 +140,18 @@ internal class CompanionRiding(private val context: Context) {
     fun close() { closed=true; cancel(); web?.destroy(); web=null; ready=false }
 
     companion object {
-        private const val PAGE = "https://bms.local/companion-riding.html"
+        const val ORIGIN = "https://fuckbms.com"
+        // 使用与网页相同的源，SDK 可直接访问已有的高德代理。
+        private const val PAGE = "$ORIGIN/_app/companion-riding.html"
+        private val proxyPaths = setOf("/_AMapService/config", "/_AMapService/v3/assistant/inputtips",
+            "/_AMapService/v3/geocode/geo", "/_AMapService/v4/direction/bicycling", "/_AMapService/v3/log/init")
+
         fun trustedResource(url: String): Boolean = runCatching {
             val uri=java.net.URI(url)
-            uri.scheme == "https" && uri.userInfo == null && (uri.port == -1 || uri.port == 443) &&
-                uri.host?.let { it == "amap.com" || it.endsWith(".amap.com") } == true
+            if (uri.scheme != "https" || uri.userInfo != null || (uri.port != -1 && uri.port != 443)) return false
+            val host=uri.host ?: return false
+            if (host == "fuckbms.com") uri.rawPath in proxyPaths
+            else host == "amap.com" || host.endsWith(".amap.com")
         }.getOrDefault(false)
         private fun unavailable() = WebResourceResponse("text/plain","UTF-8",503,"Unavailable",emptyMap(),ByteArrayInputStream(ByteArray(0)))
     }

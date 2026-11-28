@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.EditText
 import android.widget.TextView
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -44,6 +45,12 @@ internal object CompanionPageChecks {
                         check(labels.any { it.isAccessibilityHeading && it.text.toString() == title }) { "$title heading missing" }
                         check(labels.any { it.text.toString() == action }) { "$title action missing" }
                         check(labels.none { it.text.toString() == absent }) { "$title contains controls from another page" }
+                        if (title == "同步与地图设置") {
+                            check(labels.none { it is EditText }) { "Settings should not request provider credentials" }
+                        }
+                        if (title == "实时导航") {
+                            check(labels.count { it is EditText } == 1) { "Navigation should only request a destination" }
+                        }
                         val back = views(root).single { it.contentDescription?.toString() in listOf("Back", "返回") }
                         back.performClick()
                         check(page.isFinishing) { "$title back action did not close the page" }
@@ -53,13 +60,14 @@ internal object CompanionPageChecks {
             }
             val light = JSONObject.quote("""{"bg-page":"#E9F4E2"}""")
             checkPage("BmsNative.openCompanionThemed('music','en',false,$light)", "Music & lyrics",
-                "Show music on display", 0xffe9f4e2.toInt(), "Start navigation")
+                "When music starts, the connected display shows the song and lyrics automatically.",
+                0xffe9f4e2.toInt(), "Show music on display")
             val dark = JSONObject.quote("""{"bg-page":"#122311"}""")
             checkPage("BmsNative.openCompanionThemed('navigation','zh',true,$dark)", "实时导航",
                 "开始导航", 0xff122311.toInt(), "在设备显示音乐")
             val systemDark = host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             val defaultBackground = if (systemDark) 0xff141218.toInt() else 0xfff3edf7.toInt()
-            checkPage("BmsNative.openCompanion('settings','zh')", "同步与地图设置", "保存地图设置", defaultBackground, "开始导航")
+            checkPage("BmsNative.openCompanion('settings','zh')", "同步与地图设置", "打开 App 后自动同步", defaultBackground, "保存地图设置")
         } finally { test.runOnMainSync { host.finish() } }
     }
 

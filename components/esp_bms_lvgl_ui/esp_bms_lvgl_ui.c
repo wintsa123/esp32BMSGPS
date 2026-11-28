@@ -478,6 +478,7 @@ void show_settings_view(void)
     dashboard_page_content_release(ESP_BMS_LVGL_PAGE_GPS);
     dashboard_page_content_release(ESP_BMS_LVGL_PAGE_CAST);
     dashboard_page_content_release(ESP_BMS_LVGL_PAGE_MUSIC);
+    dashboard_page_content_release(ESP_BMS_LVGL_PAGE_NAVIGATION);
     if (lv_obj_get_parent(s_ui.settings_page) == s_ui.staging_screen) {
         lv_obj_set_parent(s_ui.settings_page, s_ui.root);
     }
@@ -587,25 +588,6 @@ void perform_ui_action(esp_bms_lvgl_action_t action, bool close_quick_panel)
     if (close_quick_panel) {
         set_quick_panel_open(false);
     }
-
-#if MEDIA_HID_PAGE_ENABLED
-    if (action == ESP_BMS_LVGL_ACTION_MEDIA_PLAY_PAUSE) {
-        /* Local play/pause icon toggle: the HID link has no playback status
-         * feedback channel, so the remote keeps its own state (like a
-         * consumer headset button). The key itself also answers/hangs up
-         * phone calls on Android/iOS. */
-        s_ui.music_play_paused = !s_ui.music_play_paused;
-        if (s_ui.music_control_icons[1]) {
-            lv_label_set_text(s_ui.music_control_icons[1],
-                              s_ui.music_play_paused ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
-        }
-        if (s_ui.music_control_captions[1]) {
-            lv_label_set_text(s_ui.music_control_captions[1],
-                              s_ui.music_play_paused ? ui_t("暂停/挂断", "Pause/Hang up")
-                                                     : ui_t("播放/接听", "Play/Answer"));
-        }
-    }
-#endif
 
     if (action == ESP_BMS_LVGL_ACTION_SHOW_QUICK_MENU) {
         set_quick_panel_open(!UI_FLAG(QUICK_PANEL_OPEN));
@@ -1413,11 +1395,15 @@ esp_err_t esp_bms_lvgl_ui_show_dashboard(void)
 esp_err_t esp_bms_lvgl_ui_touch_calibration_result(bool success)
 {
     ESP_RETURN_ON_FALSE(UI_FLAG(INITIALIZED), ESP_ERR_INVALID_STATE, TAG, "UI is not initialized");
-    ESP_RETURN_ON_FALSE(s_touch_calibration_supported, ESP_ERR_INVALID_STATE,
-                        TAG, "touch calibration is unsupported");
-    ESP_RETURN_ON_FALSE(s_ui.settings_system_view ==
-                            (uint8_t)SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION,
-                        ESP_ERR_INVALID_STATE, TAG, "touch calibration view is not active");
+    if (!s_touch_calibration_supported ||
+        s_ui.settings_system_view != (uint8_t)SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    settings_calibration_start_timer_cancel();
+    if (s_ui.pending_event.action == ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION ||
+        s_ui.pending_event.action == ESP_BMS_LVGL_ACTION_ADD_TOUCH_CALIBRATION_SAMPLE) {
+        memset(&s_ui.pending_event, 0, sizeof(s_ui.pending_event));
+    }
     set_obj_hidden(s_ui.settings_calibration_target, true);
     label_set_text_if_changed(s_ui.settings_calibration_status,
                               success ? ui_t("校准成功，返回系统设置", "Calibrated, back to System")
@@ -1432,7 +1418,8 @@ esp_err_t esp_bms_lvgl_ui_set_page(esp_bms_lvgl_page_t page, bool animated)
                             page == ESP_BMS_LVGL_PAGE_CONTROLLER ||
                             page == ESP_BMS_LVGL_PAGE_GPS ||
                             page == ESP_BMS_LVGL_PAGE_CAST ||
-                            page == ESP_BMS_LVGL_PAGE_MUSIC,
+                            page == ESP_BMS_LVGL_PAGE_MUSIC ||
+                            page == ESP_BMS_LVGL_PAGE_NAVIGATION,
                         ESP_ERR_INVALID_ARG, TAG, "invalid page");
 
     move_to_page(page, animated);
@@ -1668,6 +1655,7 @@ esp_bms_lvgl_data_source_t esp_bms_lvgl_ui_stable_data_source(void)
         return ESP_BMS_LVGL_DATA_SOURCE_SPEED_DASHBOARD;
     case ESP_BMS_LVGL_PAGE_CAST:
     case ESP_BMS_LVGL_PAGE_MUSIC:
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
         return ESP_BMS_LVGL_DATA_SOURCE_NONE;
     case ESP_BMS_LVGL_PAGE_BATTERY:
     default:

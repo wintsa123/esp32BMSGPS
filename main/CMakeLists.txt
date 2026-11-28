@@ -60,11 +60,13 @@ configure_file(
 )
 
 idf_component_register(
-    SRCS "idf_main.c" "${CMAKE_CURRENT_BINARY_DIR}/esp_bms_module_registry.c"
+    SRCS "idf_main.c" "${CMAKE_CURRENT_LIST_DIR}/esp_bms_usb_console.c" "${CMAKE_CURRENT_BINARY_DIR}/esp_bms_module_registry.c"
     INCLUDE_DIRS "." ${ESP_BMS_PROFILE_GENERATED_DIR}
     REQUIRES ${ESP_BMS_MAIN_REQUIRES}
+    PRIV_REQUIRES esp_driver_usb_serial_jtag
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ESP_BMS_FEATURE_CAST=${ESP_BMS_FEATURE_CAST}
+    ESP_BMS_FEATURE_NETWORK=${ESP_BMS_FEATURE_NETWORK}
     ESP_BMS_FEATURE_BLE_MEDIA_HID=${ESP_BMS_FEATURE_BLE_MEDIA_HID}
 )

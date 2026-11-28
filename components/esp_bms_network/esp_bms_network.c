@@ -268,7 +268,8 @@ static esp_err_t network_start_http_server(esp_bms_idf_runtime_t *runtime)
        此前配 4 导致 httpd_start 返回 ESP_ERR_INVALID_ARG，80 端口无服务、192.168.4.1 打不开。 */
     config.max_open_sockets = 3;
     config.max_uri_handlers = 5;
-    config.stack_size = 3584;
+    /* Include room for API JSON, HTTP parsing and nested response calls. */
+    config.stack_size = 8192;
     config.task_priority = HTTP_SERVER_TASK_PRIORITY;
     config.recv_wait_timeout = 10;
     config.lru_purge_enable = true;

@@ -13,6 +13,8 @@ typedef struct {
     uint32_t seen;
     uint32_t started;
     uint16_t width, height;
+    bool playback_known;
+    bool playing;
     lv_obj_t *view;
 } companion_slot_t;
 
@@ -27,6 +29,16 @@ static unsigned action_count;
 bool esp_bms_lvgl_ui_companion_connected(void)
 {
     return contact_seen && lv_tick_get() - last_contact < COMPANION_TTL_MS;
+}
+
+bool companion_music_playing(bool *playing)
+{
+    const companion_slot_t *music = &slots[0];
+    if (!music->shown || !music->playback_known || lv_tick_get() - music->seen > COMPANION_TTL_MS) {
+        return false;
+    }
+    *playing = music->playing;
+    return true;
 }
 
 void esp_bms_lvgl_ui_companion_action(uint32_t *id, uint32_t *action)
@@ -94,8 +106,8 @@ static void companion_refresh(lv_timer_t *timer)
             free(s->shown);
             s->shown = NULL;
         }
-        lv_obj_t *parent = i == 0 ? s_ui.music_page : s_ui.gps_page;
-        const esp_bms_lvgl_page_t page = i == 0 ? ESP_BMS_LVGL_PAGE_MUSIC : ESP_BMS_LVGL_PAGE_GPS;
+        lv_obj_t *parent = i == 0 ? s_ui.music_page : s_ui.navigation_page;
+        const esp_bms_lvgl_page_t page = i == 0 ? ESP_BMS_LVGL_PAGE_MUSIC : ESP_BMS_LVGL_PAGE_NAVIGATION;
         if (!s->shown || !parent || !dashboard_page_content_ready(page)) continue;
         if (!s->view) {
             s->view = lv_image_create(parent);
@@ -114,7 +126,39 @@ static void companion_refresh(lv_timer_t *timer)
 
 int esp_bms_lvgl_ui_companion_page(void)
 {
-    return s_ui.page == ESP_BMS_LVGL_PAGE_MUSIC ? 0 : s_ui.page == ESP_BMS_LVGL_PAGE_GPS ? 1 : -1;
+    return s_ui.page == ESP_BMS_LVGL_PAGE_MUSIC ? 0 : s_ui.page == ESP_BMS_LVGL_PAGE_NAVIGATION ? 1 : -1;
+}
+
+static esp_err_t companion_commit(companion_slot_t *s, uint32_t frame,
+                                  bool playback_known, bool playing)
+{
+    if (!s->pending || frame != s->frame) return ESP_ERR_INVALID_STATE;
+    if (s->decoder.written != s->decoder.count || s->decoder.run_state != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s->view) lv_obj_delete(s->view);
+    lv_image_cache_drop(&s->image);
+    free(s->shown);
+    s->shown = s->pending;
+    s->pending = NULL;
+    s->seen = lv_tick_get();
+    s->playback_known = playback_known;
+    s->playing = playing;
+    s->image = (lv_image_dsc_t){
+        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I4,
+                    .w = s->width, .h = s->height, .stride = s->width / 2U },
+        .data_size = 64U + (uint32_t)s->width * s->height / 2U,
+        .data = s->shown,
+    };
+    last_contact = s->seen;
+    contact_seen = true;
+    companion_refresh(NULL);
+    return ESP_OK;
+}
+
+esp_err_t esp_bms_lvgl_ui_companion_commit_music(uint32_t frame, bool playing)
+{
+    return companion_commit(&slots[0], frame, true, playing);
 }
 
 esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
@@ -133,7 +177,7 @@ esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
         return ESP_OK;
     }
     if (strcmp(operation, "select") == 0) {
-        return esp_bms_lvgl_ui_set_page(slot == 0 ? ESP_BMS_LVGL_PAGE_MUSIC : ESP_BMS_LVGL_PAGE_GPS, true);
+        return esp_bms_lvgl_ui_set_page(slot == 0 ? ESP_BMS_LVGL_PAGE_MUSIC : ESP_BMS_LVGL_PAGE_NAVIGATION, true);
     }
     if (strcmp(operation, "clear") == 0) {
         if (s->view) lv_obj_delete(s->view);
@@ -169,27 +213,14 @@ esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
         };
         return ESP_OK;
     }
+    if (strcmp(operation, "commit") == 0) {
+        return companion_commit(s, frame, false, false);
+    }
     if (!s->pending || frame != s->frame) return ESP_ERR_INVALID_STATE;
     if (strcmp(operation, "chunk") == 0) {
         if (!esp_bms_companion_decode(&s->decoder, offset, data, length)) return ESP_ERR_INVALID_ARG;
         s->started = lv_tick_get();
         return ESP_OK;
     }
-    if (strcmp(operation, "commit") != 0 || (s->decoder.written != s->decoder.count || s->decoder.run_state != 0)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s->view) lv_obj_delete(s->view);
-    lv_image_cache_drop(&s->image);
-    free(s->shown);
-    s->shown = s->pending; s->pending = NULL; s->seen = lv_tick_get();
-    s->image = (lv_image_dsc_t){
-        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I4,
-                    .w = s->width, .h = s->height, .stride = s->width / 2U },
-        .data_size = 64U + (uint32_t)s->width * s->height / 2U,
-        .data = s->shown,
-    };
-    last_contact = s->seen;
-    contact_seen = true;
-    companion_refresh(NULL);
-    return ESP_OK;
+    return ESP_ERR_INVALID_ARG;
 }

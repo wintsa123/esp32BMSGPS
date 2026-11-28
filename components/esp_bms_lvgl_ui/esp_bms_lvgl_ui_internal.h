@@ -118,8 +118,6 @@ LV_FONT_DECLARE(settings_zh_18);
 #define SETTINGS_LIST_MARGIN_X settings_scaled_px(SETTINGS_LIST_MARGIN_X_BASE)
 #define SETTINGS_LIST_PAD_Y settings_scaled_px(SETTINGS_LIST_PAD_Y_BASE)
 #define SETTINGS_BOOT_PREVIEW_TIMER_MS 20U
-#define SETTINGS_BOOT_PREVIEW_DURATION_MS 3000U
-#define SETTINGS_BOOT_PREVIEW_READY_HOLD_MS 300U
 #define QUICK_BRIGHTNESS_MIN 10
 #define QUICK_BRIGHTNESS_MAX 100
 #define QUICK_VOLUME_MIN 0
@@ -168,7 +166,6 @@ LV_FONT_DECLARE(settings_zh_18);
 #define FIREBLADE_SCALE_LABEL_COUNT ((FIREBLADE_SPEED_TICK_COUNT / 2U) + 1U)
 #define FIREBLADE_GEAR_RADIUS 29
 #define BOOT_CHARGE_SEGMENT_COUNT 10U
-#define BOOT_BRAND_PART_COUNT 12U
 #define OTA_BAR_SEGMENT_COUNT 20U
 #define BOOT_GAUGE_BMW_RR_PERCENT 32U
 #define BOOT_GAUGE_BRAND_INTRO_PERCENT 40U
@@ -286,14 +283,6 @@ typedef struct {
     lv_obj_t *image;
     bool active;
 } dashboard_static_cache_t;
-
-typedef struct {
-    lv_obj_t *obj;
-    int16_t x;
-    int16_t y;
-    int16_t width;
-    int16_t height;
-} boot_brand_part_t;
 
 typedef struct {
     int32_t margin;
@@ -425,14 +414,17 @@ typedef struct {
     lv_obj_t *gps_page;
     lv_obj_t *cast_page;
     lv_obj_t *music_page;
+    lv_obj_t *navigation_page;
     lv_obj_t *page_transition_battery;
     lv_obj_t *page_transition_gps;
     lv_obj_t *page_transition_cast;
     lv_obj_t *page_transition_music;
+    lv_obj_t *page_transition_navigation;
     lv_obj_t *page_transition_battery_card;
     lv_obj_t *page_transition_gps_card;
     lv_obj_t *page_transition_cast_card;
     lv_obj_t *page_transition_music_card;
+    lv_obj_t *page_transition_navigation_card;
     lv_obj_t *page_transition_anim_card;
     lv_obj_t *cast_qr;
     lv_obj_t *music_status;
@@ -440,7 +432,6 @@ typedef struct {
     lv_obj_t *music_controls[5];
     lv_obj_t *music_control_icons[5];
     lv_obj_t *music_control_captions[5];
-    bool music_play_paused;
     lv_obj_t *controller_page;
     dashboard_static_cache_t battery_static_cache;
     dashboard_static_cache_t fireblade_static_cache;
@@ -451,7 +442,6 @@ typedef struct {
     lv_obj_t *boot_scan_line;
     lv_obj_t *boot_brand_mark;
     lv_obj_t *boot_rr_mark;
-    boot_brand_part_t boot_brand_parts[BOOT_BRAND_PART_COUNT];
     lv_obj_t *boot_charge_segments[BOOT_CHARGE_SEGMENT_COUNT];
     lv_obj_t *ota_overlay;
     lv_obj_t *ota_status;
@@ -1183,3 +1173,4 @@ esp_err_t esp_bms_lvgl_ui_boot_update(uint8_t progress_percent, const char *stat
 esp_err_t esp_bms_lvgl_ui_boot_finish(const esp_bms_dashboard_snapshot_t *snapshot);
 
 void companion_music_control_event(lv_event_t *event);
+bool companion_music_playing(bool *playing);

@@ -632,17 +632,23 @@ void settings_calibration_start_timer_cancel(void)
 static void settings_calibration_event_cb(lv_event_t *event)
 {
     const lv_event_code_t code = lv_event_get_code(event);
+    const bool target_visible = s_ui.settings_calibration_target &&
+                                !lv_obj_has_flag(s_ui.settings_calibration_target, LV_OBJ_FLAG_HIDDEN);
     if (code == LV_EVENT_PRESSED) {
-        (void)get_active_pointer(&s_ui.settings_calibration_observed);
+        if (!target_visible || !get_active_pointer(&s_ui.settings_calibration_observed)) {
+            s_ui.settings_calibration_observed.x = -1;
+        }
         return;
     }
-    if (code != LV_EVENT_RELEASED || s_ui.settings_calibration_target_index >= 4U) {
+    if (code != LV_EVENT_RELEASED || !target_visible ||
+        s_ui.settings_calibration_target_index >= 4U || s_ui.settings_calibration_observed.x < 0) {
         return;
     }
 
     queue_touch_calibration_sample(s_ui.settings_calibration_target_index,
                                    &s_ui.settings_calibration_observed,
                                    &s_ui.settings_calibration_expected);
+    s_ui.settings_calibration_observed.x = -1;
     s_ui.settings_calibration_target_index++;
     if (s_ui.settings_calibration_target_index < 4U) {
         settings_calibration_target_place();
@@ -666,6 +672,7 @@ static void settings_show_touch_calibration(void)
 {
     settings_calibration_start_timer_cancel();
     s_ui.settings_calibration_target_index = 0;
+    s_ui.settings_calibration_observed.x = -1;
     queue_action(ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION);
 
     lv_obj_t *layer = lv_obj_create(s_ui.settings_detail);
@@ -781,14 +788,14 @@ static void settings_boot_preview_timer_cb(lv_timer_t *timer)
     }
     const uint32_t elapsed_ms = lv_tick_elaps(s_ui.settings_boot_preview_started_ms);
     if (elapsed_ms >=
-        SETTINGS_BOOT_PREVIEW_DURATION_MS + SETTINGS_BOOT_PREVIEW_READY_HOLD_MS) {
+        ESP_BMS_BOOT_ANIMATION_DURATION_MS + ESP_BMS_BOOT_ANIMATION_READY_HOLD_MS) {
         settings_boot_preview_finish();
         return;
     }
-    const uint8_t progress = elapsed_ms >= SETTINGS_BOOT_PREVIEW_DURATION_MS
+    const uint8_t progress = elapsed_ms >= ESP_BMS_BOOT_ANIMATION_DURATION_MS
                                  ? 100U
                                  : (uint8_t)((elapsed_ms * 100U) /
-                                             SETTINGS_BOOT_PREVIEW_DURATION_MS);
+                                             ESP_BMS_BOOT_ANIMATION_DURATION_MS);
     const esp_err_t ret = esp_bms_lvgl_ui_boot_update(
         progress, settings_boot_preview_status(progress));
     if (ret != ESP_OK) {

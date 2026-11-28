@@ -5,6 +5,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CastGeometryTest {
+    @Test fun halfSizeJpegUsesFullPanelTouchCoordinates() {
+        val jpeg = CastTarget(0, 160, 240)
+        val panel = CastTarget(0, 320, 480)
+        val layout = CastLayout(CaptureRect(0, 0, 120, 240), CaptureRect(20, 0, 140, 240))
+        val fullPanelLayout = layout.copy(dst = panelRectForMedia(layout.dst, jpeg, panel))
+        val touch = CastTouchGeometry(120, 240, 1080, 2160, fullPanelLayout)
+        assertEquals(CaptureRect(40, 0, 280, 480), fullPanelLayout.dst)
+        assertEquals(540 to 1080, touch.toScreen(160, 240))
+        assertNull(touch.toScreen(39, 240))
+        assertNull(touch.toScreen(280, 240))
+        assertEquals(layout.dst, panelRectForMedia(layout.dst, panel, panel))
+    }
+
     /* 2400x1080 phone (20:9) captured into a 480x320 panel (3:2). */
     private fun widePhoneLayout() = castLayoutFor(
         imageWidth = 712,

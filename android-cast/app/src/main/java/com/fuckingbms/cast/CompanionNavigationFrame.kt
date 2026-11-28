@@ -7,7 +7,7 @@ import android.text.TextUtils
 import kotlin.math.floor
 
 internal object CompanionNavigationFrame {
-    fun render(context: Context, width: Int, height: Int, navigator: LocalNavigator, progress: NavProgress, tileKey: String): Bitmap {
+    fun render(context: Context, width: Int, height: Int, navigator: LocalNavigator, progress: NavProgress): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val colors = CompanionFrame.palette
@@ -21,9 +21,11 @@ internal object CompanionNavigationFrame {
         val originX = center.first - width / 2.0
         val originY = center.second - mapHeight * .65
         canvas.save(); canvas.clipRect(0,top,width,height-bottom)
+        var hasBasemap = false
         for (x in floor(originX/256).toInt()..floor((originX+width)/256).toInt()) {
             for (y in floor(originY/256).toInt()..floor((originY+mapHeight)/256).toInt()) {
-                CompanionMaps.tile(context,tileKey,x,y,zoom)?.let { tile ->
+                CompanionMaps.tile(context,x,y,zoom)?.let { tile ->
+                    hasBasemap = true
                     canvas.drawBitmap(tile,(x*256-originX).toFloat(),(y*256-originY+top).toFloat(),p); tile.recycle()
                 }
             }
@@ -51,7 +53,7 @@ internal object CompanionNavigationFrame {
         text(instruction,16f,top-15f,17f,colors[7])
         text("剩余 ${distance(progress.remaining)}",16f,height-29f,18f,colors[7])
         text(navigator.route.destination,16f,height-9f,12f,colors[5])
-        text("天地图",width-56f,height-bottom-8f,10f,colors[0],54f)
+        if (hasBasemap) text("天地图",width-56f,height-bottom-8f,10f,colors[0],54f)
         return bitmap
     }
 

@@ -257,7 +257,7 @@ struct esp_bms_idf_runtime {
     bool cast_touch_task_running;
     bool cast_exit_requested;
     int cast_socket_fd;
-    uint8_t *cast_receive_buffer;
+    uint32_t cast_frames_pending;
     uint8_t cast_rotation;
     uint16_t cast_width;
     uint16_t cast_height;

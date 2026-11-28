@@ -57,6 +57,7 @@ typedef enum {
     ESP_BMS_LVGL_PAGE_GPS = 2,
     ESP_BMS_LVGL_PAGE_CAST = 3,
     ESP_BMS_LVGL_PAGE_MUSIC = 4,
+    ESP_BMS_LVGL_PAGE_NAVIGATION = 5,
 } esp_bms_lvgl_page_t;
 
 typedef enum {
@@ -195,6 +196,9 @@ typedef enum {
     ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR = ESP_BMS_BOOT_ANIMATION_GAUGE_SWEEP,
     ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE = 2,
 } esp_bms_boot_animation_style_t;
+
+#define ESP_BMS_BOOT_ANIMATION_DURATION_MS 3000U
+#define ESP_BMS_BOOT_ANIMATION_READY_HOLD_MS 300U
 
 static inline esp_bms_speed_source_t esp_bms_speed_source_resolve(
     esp_bms_speed_source_t preference,
@@ -470,6 +474,7 @@ void esp_bms_lvgl_ui_companion_action(uint32_t *id, uint32_t *action);
 esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
                                     uint32_t frame, uint16_t width, uint16_t height,
                                     size_t offset, const uint8_t *data, size_t length);
+esp_err_t esp_bms_lvgl_ui_companion_commit_music(uint32_t frame, bool playing);
 esp_err_t esp_bms_lvgl_ui_handle_native_gesture(esp_bms_lvgl_native_gesture_t gesture);
 bool esp_bms_lvgl_ui_speed_dashboard_style_available(esp_bms_speed_dashboard_style_t style);
 esp_bms_speed_dashboard_style_t esp_bms_lvgl_ui_default_speed_dashboard_style(void);
@@ -495,6 +500,7 @@ bool esp_bms_lvgl_ui_simulator_boot_gauge_matches(
     esp_bms_boot_animation_style_t animation_style,
     uint8_t progress_percent);
 bool esp_bms_lvgl_ui_simulator_snapshot_matches(const esp_bms_dashboard_snapshot_t *snapshot);
+bool esp_bms_lvgl_ui_simulator_music_smoke(void);
 bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void);
 #endif
 

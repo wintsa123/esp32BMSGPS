@@ -83,7 +83,7 @@ class CastTouchContractTest(unittest.TestCase):
             "esp_bms_lvgl_bridge_read_cast_touch",
         )
         self.assertIn("esp_lcd_touch_read_data", body)
-        self.assertIn("touch_calibration_apply", body)
+        self.assertIn("touch_map_points_to_display", body)
         # The LVGL UI filter must not run here: it holds the first polled sample back.
         self.assertNotIn("touch_filter_apply", body)
 

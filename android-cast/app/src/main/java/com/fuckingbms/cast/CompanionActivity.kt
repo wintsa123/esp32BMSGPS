@@ -45,7 +45,6 @@ class CompanionActivity : Activity() {
     private var musicLyric: TextView? = null
     private var mediaAccess: Button? = null
     private var playbackButton: Button? = null
-    private var showMusicAfterBluetooth = false
     private var navigation: TextView? = null
     private var preview: ImageView? = null
     private var pendingDestination: String? = null
@@ -188,7 +187,7 @@ class CompanionActivity : Activity() {
         addView(button(text, primary, action = action), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
 
-    private fun LinearLayout.input(title: String, value: String = "", secret: Boolean = false): EditText {
+    private fun LinearLayout.input(title: String, value: String): EditText {
         val fieldId = View.generateViewId()
         addView(label(title, 13, theme.muted).apply {
             labelFor = fieldId
@@ -196,8 +195,7 @@ class CompanionActivity : Activity() {
         })
         return EditText(this@CompanionActivity).apply {
             id = fieldId
-            inputType = InputType.TYPE_CLASS_TEXT or
-                if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             isSingleLine = true
             setText(value)
             textSize = 16f
@@ -234,12 +232,7 @@ class CompanionActivity : Activity() {
             controls.addView(play, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6); marginEnd = dp(6) })
             controls.addView(next, LinearLayout.LayoutParams(0, -2, 1f))
             addView(controls)
-            action(t("在设备显示音乐", "Show music on display")) {
-                prefs.edit().putBoolean("enabled", true).apply()
-                showMusicAfterBluetooth = !CompanionService.canSync(this@CompanionActivity)
-                enableSync()
-                if (!showMusicAfterBluetooth) showMusicOnDisplay()
-            }
+            paragraph(t("播放音乐时，已连接的设备会自动显示歌曲与歌词。", "When music starts, the connected display shows the song and lyrics automatically."))
         }
         card().apply {
             addView(label(t("歌词来源", "Lyrics"), 18))
@@ -262,11 +255,6 @@ class CompanionActivity : Activity() {
                 val query = destination.text.toString().trim()
                 if (query.isBlank()) {
                     destination.error = t("请输入目的地", "Enter a destination")
-                    return
-                }
-                if (prefs.getString("amap_js_key", BuildConfig.DEFAULT_AMAP_JS_KEY).isNullOrBlank() ||
-                    prefs.getString("amap_security_js_code", BuildConfig.DEFAULT_AMAP_SECURITY_JS_CODE).isNullOrBlank()) {
-                    Toast.makeText(this@CompanionActivity, t("请先在地图设置填写高德 JS API Key 和安全密钥", "Add your Amap JS API key and security code in map settings"), Toast.LENGTH_LONG).show()
                     return
                 }
                 pendingDestination = query
@@ -319,17 +307,7 @@ class CompanionActivity : Activity() {
         }
         card().apply {
             addView(label(t("地图服务", "Map services"), 18))
-            val amap = input(t("高德 Web 端 JS API Key", "Amap Web JS API key"), prefs.getString("amap_js_key", BuildConfig.DEFAULT_AMAP_JS_KEY).orEmpty(), true)
-            val security = input(t("高德安全密钥", "Amap security code"), prefs.getString("amap_security_js_code", BuildConfig.DEFAULT_AMAP_SECURITY_JS_CODE).orEmpty(), true)
-            val tdt = input(t("天地图 Key", "Tianditu key"), prefs.getString("tdt_key", BuildConfig.DEFAULT_TIANDITU_KEY).orEmpty(), true)
-            paragraph(t("使用高德普通骑行规划，天地图显示底图。骑行规划不包含摩托车专用禁限行规则。", "Uses Amap bicycle routing over Tianditu tiles. Motorcycle-specific restrictions are not included."))
-            action(t("保存地图设置", "Save map settings"), primary = true) {
-                prefs.edit()
-                    .putString("amap_js_key", amap.text.toString().trim())
-                    .putString("amap_security_js_code", security.text.toString().trim())
-                    .putString("tdt_key", tdt.text.toString().trim()).apply()
-                Toast.makeText(this@CompanionActivity, t("已保存在本机", "Saved on this phone"), Toast.LENGTH_SHORT).show()
-            }
+            paragraph(t("高德骑行规划和天地图底图由应用自动配置。骑行规划不包含摩托车专用禁限行规则。", "Amap bicycle routing and Tianditu basemaps are configured automatically. Bicycle routes do not include motorcycle-specific restrictions."))
         }
     }
 
@@ -337,9 +315,6 @@ class CompanionActivity : Activity() {
         if (!CompanionService.canSync(this)) { requestPermissions(DeviceBleSession.permissions(),82); return }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),84)
         CompanionService.startWhenAllowed(this)
-    }
-    private fun showMusicOnDisplay() {
-        startForegroundService(Intent(this,CompanionService::class.java).setAction("SHOW_MUSIC"))
     }
     private fun beginNavigation() {
         if (!CompanionService.canSync(this)) { requestPermissions(DeviceBleSession.permissions(),82); return }
@@ -397,10 +372,8 @@ class CompanionActivity : Activity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
         if (code == 82) {
-            val showMusic = showMusicAfterBluetooth
-            showMusicAfterBluetooth = false
-            if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
-                if (showMusic) showMusicOnDisplay() else CompanionService.startWhenAllowed(this)
+            if (CompanionService.canSync(this)) {
+                CompanionService.startWhenAllowed(this)
                 if (pendingDestination != null) beginNavigation()
             }
         }

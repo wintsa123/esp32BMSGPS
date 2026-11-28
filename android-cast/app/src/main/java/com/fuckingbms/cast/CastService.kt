@@ -34,6 +34,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.ByteBuffer
 import java.security.SecureRandom
@@ -43,6 +44,8 @@ import kotlin.math.ceil
 
 private const val CAST_METRICS_LOG_WINDOW_NANOS = 5_000_000_000L
 private const val CAST_HEARTBEAT_INTERVAL_NANOS = 2_000_000_000L
+private const val CAST_ACK_TIMEOUT_NANOS = 4_000_000_000L
+private const val CAST_SOCKET_IDLE_CHECK_MS = 1_000
 /* Panel-space movement below this is treated as a tap rather than a swipe. */
 private const val TOUCH_TAP_SLOP_PX = 12
 
@@ -60,6 +63,7 @@ class CastService : Service() {
     private var captureHandler: Handler? = null
     private var displayManager: DisplayManager? = null
     private var castInfo: CastInfo? = null
+    private lateinit var castProfile: CastProfile
     private var captureWidth = 0
     private var captureHeight = 0
     private var displayWidth = 0
@@ -120,7 +124,13 @@ class CastService : Service() {
         failed = false
         captureSequence = 0L
         castInfo = info
-        jpegQuality = CastJpegQuality(maxOf(info.jpegQuality, CastProtocol.PREFERRED_JPEG_QUALITY), info.maxFrameBytes)
+        val profile = CastOptions(
+            resolution = intent.getStringExtra("stream_resolution") ?: "auto",
+            fps = intent.getIntExtra("stream_fps", 0),
+            bitrateKbps = intent.getIntExtra("stream_bitrate_kbps", 0),
+        ).profile(info)
+        castProfile = profile
+        jpegQuality = CastJpegQuality(maxOf(info.jpegQuality, CastProtocol.PREFERRED_JPEG_QUALITY), info.maxFrameBytes, profile.averageFrameBytes)
         report(STATE_CONNECTING)
         projection = (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(result, grant)
         projection!!.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
@@ -129,7 +139,7 @@ class CastService : Service() {
         displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
         displayManager!!.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         captureHandler!!.post { configureCapture() }
-        thread(name = "bms-cast", isDaemon = true) { transmit(host) }
+        thread(name = "bms-cast", isDaemon = true) { transmit(host, info, profile) }
         return START_NOT_STICKY
     }
 
@@ -145,8 +155,8 @@ class CastService : Service() {
         val (sourceWidth, sourceHeight) = captureSize()
         displayWidth = sourceWidth
         displayHeight = sourceHeight
-        val target = info.targetFor(sourceWidth, sourceHeight)
-        val (width, height) = captureSizeFor(sourceWidth, sourceHeight, target)
+        val panel = info.targetFor(sourceWidth, sourceHeight)
+        val (width, height) = captureSizeFor(sourceWidth, sourceHeight, castProfile.mediaTarget(panel))
         if (width == captureWidth && height == captureHeight && reader != null) return
         val next = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         next.setOnImageAvailableListener({ consumeImage(it, info) }, captureHandler)
@@ -178,7 +188,7 @@ class CastService : Service() {
         reader = next
         captureWidth = width
         captureHeight = height
-        captureCadence = CastCaptureCadence(info.targetFps)
+        captureCadence = CastCaptureCadence(castProfile.captureFps)
         synchronized(frameAvailable) { latest = null }
         previous?.setOnImageAvailableListener(null, null)
         previous?.close()
@@ -197,7 +207,8 @@ class CastService : Service() {
                 imageHeight = it.height
                 copyCapturePixels(it) ?: return
             }
-            val target = info.targetFor(imageWidth, imageHeight)
+            val panel = info.targetFor(imageWidth, imageHeight)
+            val target = castProfile.mediaTarget(panel)
             val output = bitmap(targetBitmap, target.width, target.height)
             if (output !== targetBitmap) {
                 targetBitmap = output
@@ -212,12 +223,12 @@ class CastService : Service() {
                 targetWidth = target.width,
                 targetHeight = target.height,
             )
-            touchGeometry = CastTouchGeometry(
+            val geometry = CastTouchGeometry(
                 imageWidth = imageWidth,
                 imageHeight = imageHeight,
                 sourceWidth = displayWidth,
                 sourceHeight = displayHeight,
-                layout = layout,
+                layout = layout.copy(dst = panelRectForMedia(layout.dst, target, panel)),
             )
             /* Fit, don't fill: the phone picture stays complete and the panel letterboxes. */
             targetCanvas!!.drawColor(Color.BLACK)
@@ -237,6 +248,7 @@ class CastService : Service() {
                 capturedAtNanos = capturedAtNanos,
                 encodeStartedAtNanos = encodeStartedAtNanos,
                 encodeNanos = SystemClock.elapsedRealtimeNanos() - encodeStartedAtNanos,
+                geometry = geometry,
             )
             synchronized(frameAvailable) {
                 if (!running) return
@@ -326,17 +338,124 @@ class CastService : Service() {
         if (!injected) Log.i("CastService", "[cast] touch injection unavailable")
     }
 
-    private fun awaitFrame(previousFrameId: Long, heartbeatAtNanos: Long): CapturedFrame? =
-        synchronized(frameAvailable) {
-            while (running) {
-                val frame = latest
-                if (frame != null && frame.id != previousFrameId) return@synchronized frame
-                val waitNanos = heartbeatAtNanos - SystemClock.elapsedRealtimeNanos()
-                if (waitNanos <= 0L) break
-                frameAvailable.wait(waitNanos / 1_000_000L, (waitNanos % 1_000_000L).toInt())
-            }
-            null
+    private fun awaitFrame(
+        previousFrameId: Long,
+        heartbeatAtNanos: Long,
+        window: CastAckWindow<SentCastFrame>,
+        receiverFailure: () -> Exception?,
+    ): CapturedFrame? = synchronized(frameAvailable) {
+        while (running) {
+            receiverFailure()?.let { throw it }
+            val now = SystemClock.elapsedRealtimeNanos()
+            val ackDeadline = window.oldestSentAtNanos?.plus(CAST_ACK_TIMEOUT_NANOS)
+            if (ackDeadline != null && now >= ackDeadline) throw IOException("设备确认画面超时")
+            val frame = latest
+            if (window.hasRoom && frame != null && frame.id != previousFrameId) return@synchronized frame
+            val waitNanos = (ackDeadline ?: heartbeatAtNanos) - now
+            if (waitNanos <= 0L) break
+            frameAvailable.wait(waitNanos / 1_000_000L, (waitNanos % 1_000_000L).toInt())
         }
+        null
+    }
+
+    private fun streamCast(connection: CastSocket, info: CastInfo) {
+        val window = CastAckWindow<SentCastFrame>(info.sendWindow)
+        val metrics = CastSenderMetrics()
+        var receiverFailure: Exception? = null
+        touchGeometry = null
+        touchStart = null
+        touchLast = null
+
+        fun record(receipt: CastAckWindow.Receipt<SentCastFrame>?) {
+            if (receipt == null) return
+            metrics.record(receipt.value, receipt.acknowledgedAtNanos)
+        }
+
+        val receiver = thread(name = "bms-cast-ack", isDaemon = true) {
+            try {
+                while (running) {
+                    when (val inbound = connection.readFrame()) {
+                        is CastInbound.Ack -> synchronized(frameAvailable) {
+                            record(window.acknowledge(inbound.sequence, SystemClock.elapsedRealtimeNanos()) {
+                                touchGeometry = it.geometry
+                            })
+                            frameAvailable.notifyAll()
+                        }
+                        is CastInbound.Touch -> handleTouch(inbound.event)
+                        CastInbound.ReadIdle -> Unit
+                        CastInbound.DeviceExit -> {
+                            Log.i("CastService", "[cast] device ended the cast session")
+                            stopCapture()
+                            report(STATE_STOPPED)
+                            stopSelf()
+                            return@thread
+                        }
+                        null -> throw IOException("设备中断投屏连接")
+                    }
+                    synchronized(frameAvailable) {
+                        val sentAt = window.oldestSentAtNanos
+                        if (sentAt != null && SystemClock.elapsedRealtimeNanos() - sentAt >= CAST_ACK_TIMEOUT_NANOS) {
+                            throw IOException("设备确认画面超时")
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                synchronized(frameAvailable) {
+                    receiverFailure = error
+                    frameAvailable.notifyAll()
+                }
+            } finally {
+                // 读取失败或设备退出时，关闭连接以唤醒可能阻塞在写入的发送线程。
+                runCatching { connection.close() }
+            }
+        }
+
+        try {
+            var sequence = 1
+            var sentFrameId = 0L
+            var heartbeatAtNanos = SystemClock.elapsedRealtimeNanos() + CAST_HEARTBEAT_INTERVAL_NANOS
+            while (running) {
+                val frame = awaitFrame(sentFrameId, heartbeatAtNanos, window) { receiverFailure }
+                if (!running) return
+                val sentAtNanos = SystemClock.elapsedRealtimeNanos()
+                heartbeatAtNanos = sentAtNanos + CAST_HEARTBEAT_INTERVAL_NANOS
+                if (frame == null) {
+                    connection.sendHeartbeat()
+                    Log.i("CastService", "[cast] heartbeat sent")
+                    continue
+                }
+                val sent = SentCastFrame(
+                    coalescedFrames = (frame.id - sentFrameId - 1L).coerceAtLeast(0L),
+                    jpegBytes = frame.jpeg.size,
+                    quality = frame.quality,
+                    capturedAtNanos = frame.capturedAtNanos,
+                    copyScaleNanos = frame.encodeStartedAtNanos - frame.capturedAtNanos,
+                    encodeNanos = frame.encodeNanos,
+                    sentAtNanos = sentAtNanos,
+                    geometry = frame.geometry,
+                )
+                // 先登记序号。即使 ACK 比 write 返回更早，读线程仍能确认这一帧。
+                synchronized(frameAvailable) { window.reserve(sequence, sentAtNanos, sent) }
+                val wireBytes = connection.sendJpeg(sequence, frame)
+                val writtenAtNanos = SystemClock.elapsedRealtimeNanos()
+                synchronized(frameAvailable) {
+                    sent.wireBytes = wireBytes
+                    sent.writeNanos = writtenAtNanos - sentAtNanos
+                    record(window.completeWrite())
+                }
+                if (sentFrameId == 0L) {
+                    Log.i("CastService", "[cast] first frame sent id=${frame.id} seq=$sequence bytes=${frame.jpeg.size} quality=${frame.quality}")
+                }
+                sentFrameId = frame.id
+                sequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
+            }
+        } catch (error: IOException) {
+            throw synchronized(frameAvailable) { receiverFailure ?: error }
+        } finally {
+            runCatching { connection.close() }
+            receiver.join()
+        }
+    }
 
     private fun stopCapture() = synchronized(frameAvailable) {
         running = false
@@ -344,7 +463,7 @@ class CastService : Service() {
         frameAvailable.notifyAll()
     }
 
-    private fun transmit(host: String) {
+    private fun transmit(host: String, info: CastInfo, profile: CastProfile) {
         var firstFailure: Exception? = null
         for (attempt in 1..3) {
             if (!running) break
@@ -353,52 +472,11 @@ class CastService : Service() {
                 CastSocket(host).use { connection ->
                     socket = connection
                     if (!running) return
-                    Log.i("CastService", "[cast] connected attempt=$attempt host=$host")
+                    Log.i("CastService", "[cast] connected attempt=$attempt host=$host window=${info.sendWindow} " +
+                        "capture_fps=${profile.captureFps} jpeg=${profile.mediaTargets.joinToString { "${it.width}x${it.height}" }} " +
+                        "target_kbps=${profile.targetKbps}")
                     report(STATE_STREAMING)
-                    var sequence = 1
-                    var sentFrameId = 0L
-                    var heartbeatAtNanos = SystemClock.elapsedRealtimeNanos() + CAST_HEARTBEAT_INTERVAL_NANOS
-                    val metrics = CastSenderMetrics()
-                    while (running) {
-                        val frame = awaitFrame(sentFrameId, heartbeatAtNanos)
-                        if (!running) return
-                        val sentAtNanos = SystemClock.elapsedRealtimeNanos()
-                        heartbeatAtNanos = sentAtNanos + CAST_HEARTBEAT_INTERVAL_NANOS
-                        if (frame == null) {
-                            connection.sendHeartbeat()
-                            Log.i("CastService", "[cast] heartbeat sent")
-                            continue
-                        }
-                        val wireBytes = connection.sendJpeg(sequence, frame)
-                        val writtenAtNanos = SystemClock.elapsedRealtimeNanos()
-                        if (sentFrameId == 0L) {
-                            Log.i("CastService", "[cast] first frame sent id=${frame.id} seq=$sequence bytes=${frame.jpeg.size} quality=${frame.quality}")
-                        }
-                        when (val inbound = connection.readFrame { handleTouch(it) }) {
-                            is CastInbound.Ack ->
-                                if (inbound.sequence != sequence) {
-                                    throw IOException("设备未确认画面 $sequence")
-                                }
-                            CastInbound.DeviceExit -> {
-                                Log.i("CastService", "[cast] device ended the cast session")
-                                stopCapture()
-                                report(STATE_STOPPED)
-                                stopSelf()
-                                return
-                            }
-                            null -> throw IOException("设备未确认画面 $sequence")
-                        }
-                        metrics.record(
-                            frame = frame,
-                            previousFrameId = sentFrameId,
-                            wireBytes = wireBytes,
-                            sentAtNanos = sentAtNanos,
-                            writtenAtNanos = writtenAtNanos,
-                            acknowledgedAtNanos = SystemClock.elapsedRealtimeNanos(),
-                        )
-                        sentFrameId = frame.id
-                        sequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
-                    }
+                    streamCast(connection, info)
                 }
                 return
             } catch (e: Exception) {
@@ -468,9 +546,13 @@ class CastService : Service() {
             host: String,
             info: CastInfo,
             insets: CaptureInsets = CaptureInsets.ZERO,
+            options: CastOptions = CastOptions(),
         ) = Intent(context, CastService::class.java).apply {
             putExtra("result", result)
             putExtra("grant", grant)
+            putExtra("stream_resolution", options.resolution)
+            putExtra("stream_fps", options.fps)
+            putExtra("stream_bitrate_kbps", options.bitrateKbps)
             putExtra("host", host)
             putExtra("physical_width", info.physicalWidth)
             putExtra("physical_height", info.physicalHeight)
@@ -478,6 +560,11 @@ class CastService : Service() {
             putExtra("jpeg_quality", info.jpegQuality)
             putExtra("target_fps", info.targetFps)
             putExtra("max_frame_bytes", info.maxFrameBytes)
+            putExtra("pipeline_frames", info.pipelineFrames ?: 0)
+            putExtra("pipeline_fps", info.pipelineFps ?: 0)
+            putExtra("pipeline_targets", info.orientations.flatMap {
+                listOf(it.pipelineFrameWidth ?: 0, it.pipelineFrameHeight ?: 0)
+            }.toIntArray())
             putExtra("targets", info.orientations.flatMap { listOf(it.rotation, it.width, it.height) }.toIntArray())
             putExtra("inset_left", insets.left)
             putExtra("inset_top", insets.top)
@@ -496,6 +583,19 @@ internal fun captureSizeFor(sourceWidth: Int, sourceHeight: Int, target: CastTar
     return ceil(sourceWidth * scale).toInt() to ceil(sourceHeight * scale).toInt()
 }
 
+/** Converts the JPEG letterbox rectangle to the physical touch coordinates advertised by the panel. */
+internal fun panelRectForMedia(rect: CaptureRect, media: CastTarget, panel: CastTarget): CaptureRect {
+    fun boundary(position: Int, mediaSize: Int, panelSize: Int): Int =
+        (position * panelSize + mediaSize - 1) / mediaSize
+
+    return CaptureRect(
+        boundary(rect.left, media.width, panel.width),
+        boundary(rect.top, media.height, panel.height),
+        boundary(rect.right, media.width, panel.width),
+        boundary(rect.bottom, media.height, panel.height),
+    )
+}
+
 internal class CastCaptureCadence(targetFps: Int) {
     private val periodNanos = 1_000_000_000L / targetFps
     private val earlyToleranceNanos = minOf(2_000_000L, periodNanos / 8L)
@@ -510,17 +610,28 @@ internal class CastCaptureCadence(targetFps: Int) {
     }
 }
 
-internal class CastJpegQuality(private val preferred: Int, private val limit: Int) {
+internal class CastJpegQuality(
+    private val preferred: Int,
+    private val limit: Int,
+    private val averageFrameBytes: Int? = null,
+) {
     var current = preferred
         private set
     private var smallFrames = 0
+    private var softSamples = 0
+    private var softTotal = 0L
 
     fun recordSize(bytes: Int): Boolean {
         if (bytes > limit) {
             val reduction = maxOf(8, (((bytes - limit).toLong() * 24) / limit).coerceAtMost(100L).toInt())
             current = (current - reduction).coerceAtLeast(45)
             smallFrames = 0
+            resetAverage()
             return false
+        }
+        if (averageFrameBytes != null) {
+            adjustAverage(bytes, averageFrameBytes)
+            return true
         }
         if (current < preferred && bytes.toLong() * 10 <= limit.toLong() * 7) {
             if (++smallFrames >= 8) {
@@ -531,6 +642,25 @@ internal class CastJpegQuality(private val preferred: Int, private val limit: In
             smallFrames = 0
         }
         return true
+    }
+
+    private fun adjustAverage(bytes: Int, target: Int) {
+        softTotal += bytes
+        if (++softSamples < 8) return
+        // 用一小段画面的平均值调节后续 JPEG 质量，保留帧大小随画面复杂度变化的空间。
+        val average = (softTotal / softSamples).toInt()
+        if (average.toLong() * 100 > target.toLong() * 110) {
+            val reduction = (((average - target).toLong() * 16) / target).coerceIn(2L, 12L).toInt()
+            current = (current - reduction).coerceAtLeast(45)
+        } else if (average.toLong() * 100 < target.toLong() * 82) {
+            current = (current + 2).coerceAtMost(preferred)
+        }
+        resetAverage()
+    }
+
+    private fun resetAverage() {
+        softSamples = 0
+        softTotal = 0
     }
 }
 
@@ -544,7 +674,23 @@ private data class CapturedFrame(
     val capturedAtNanos: Long,
     val encodeStartedAtNanos: Long,
     val encodeNanos: Long,
+    val geometry: CastTouchGeometry,
 )
+
+// 确认窗口只保留统计和触摸映射，JPEG 在写入后即可释放。
+private data class SentCastFrame(
+    val coalescedFrames: Long,
+    val jpegBytes: Int,
+    val quality: Int,
+    val capturedAtNanos: Long,
+    val copyScaleNanos: Long,
+    val encodeNanos: Long,
+    val sentAtNanos: Long,
+    val geometry: CastTouchGeometry,
+) {
+    var wireBytes: Int = 0
+    var writeNanos: Long = 0L
+}
 
 private class CastSenderMetrics {
     private var startedAtNanos = SystemClock.elapsedRealtimeNanos()
@@ -560,24 +706,17 @@ private class CastSenderMetrics {
     private var totalFrameAgeNanos = 0L
     private var maxFrameAgeNanos = 0L
 
-    fun record(
-        frame: CapturedFrame,
-        previousFrameId: Long,
-        wireBytes: Int,
-        sentAtNanos: Long,
-        writtenAtNanos: Long,
-        acknowledgedAtNanos: Long,
-    ) {
-        val ackNanos = (acknowledgedAtNanos - sentAtNanos).coerceAtLeast(0L)
+    fun record(frame: SentCastFrame, acknowledgedAtNanos: Long) {
+        val ackNanos = (acknowledgedAtNanos - frame.sentAtNanos).coerceAtLeast(0L)
         val frameAgeNanos = (acknowledgedAtNanos - frame.capturedAtNanos).coerceAtLeast(0L)
         ++sentFrames
-        coalescedFrames += (frame.id - previousFrameId - 1L).coerceAtLeast(0L)
-        totalJpegBytes += frame.jpeg.size
-        totalWireBytes += wireBytes
+        coalescedFrames += frame.coalescedFrames
+        totalJpegBytes += frame.jpegBytes
+        totalWireBytes += frame.wireBytes
         totalQuality += frame.quality
-        totalCopyScaleNanos += frame.encodeStartedAtNanos - frame.capturedAtNanos
-        totalEncodeNanos += frame.encodeNanos.coerceAtLeast(0L)
-        totalWriteNanos += writtenAtNanos - sentAtNanos
+        totalCopyScaleNanos += frame.copyScaleNanos
+        totalEncodeNanos += frame.encodeNanos
+        totalWriteNanos += frame.writeNanos
         totalAckNanos += ackNanos
         totalFrameAgeNanos += frameAgeNanos
         maxFrameAgeNanos = maxOf(maxFrameAgeNanos, frameAgeNanos)
@@ -615,14 +754,25 @@ private class CastSenderMetrics {
 private fun Intent.castInfo(): CastInfo? = runCatching {
     val values = getIntArrayExtra("targets") ?: error("缺少投屏方向")
     require(values.size >= 6 && values.size % 3 == 0)
+    val pipelineTargets = getIntArrayExtra("pipeline_targets")
     CastInfo(
         physicalWidth = getIntExtra("physical_width", 0),
         physicalHeight = getIntExtra("physical_height", 0),
-        orientations = values.asList().chunked(3).map { CastTarget(it[0], it[1], it[2]) },
+        orientations = values.asList().chunked(3).mapIndexed { index, target ->
+            CastTarget(
+                rotation = target[0],
+                width = target[1],
+                height = target[2],
+                pipelineFrameWidth = pipelineTargets?.getOrNull(index * 2),
+                pipelineFrameHeight = pipelineTargets?.getOrNull(index * 2 + 1),
+            )
+        },
         codec = getStringExtra("codec") ?: error("缺少投屏编码"),
         jpegQuality = getIntExtra("jpeg_quality", 0),
         targetFps = getIntExtra("target_fps", 0),
         maxFrameBytes = getIntExtra("max_frame_bytes", 0),
+        pipelineFrames = getIntExtra("pipeline_frames", 0),
+        pipelineFps = getIntExtra("pipeline_fps", 0),
     )
 }.getOrNull()
 
@@ -653,6 +803,7 @@ private class CastSocket(host: String) : Closeable {
                     "WebSocket 握手失败：${status.ifEmpty { "无响应" }}"
                 }
             }
+            socket.soTimeout = CAST_SOCKET_IDLE_CHECK_MS
         } catch (error: Exception) {
             runCatching { socket.close() }
             throw error
@@ -670,44 +821,43 @@ private class CastSocket(host: String) : Closeable {
         output.write(packet, 0, length)
     }
 
-    /** Reads until the next ACK or device exit, dispatching interleaved input events. */
-    fun readFrame(onTouch: (TouchEvent) -> Unit): CastInbound? {
-        while (true) {
-            val first = input.read()
-            val second = input.read()
-            if (first != 0x82 || second < 0) {
-                Log.e("CastService", "[cast] invalid frame header first=$first second=$second")
-                return null
-            }
-            val length = when {
-                second <= 125 -> second
-                second == 126 -> readLength(2)
-                else -> readLength(8)
-            }
-            if (length < 0 || length > CastProtocol.MAX_INBOUND_FRAME_BYTES) {
-                Log.e("CastService", "[cast] invalid frame length=$length")
-                return null
-            }
-            val data = ByteArray(length)
-            var offset = 0
-            while (offset < data.size) {
-                val read = input.read(data, offset, data.size - offset)
-                if (read < 0) {
-                    Log.e("CastService", "[cast] frame socket closed offset=$offset")
-                    return null
-                }
-                offset += read
-            }
-            CastProtocol.ackSequence(data)?.let { return CastInbound.Ack(it) }
-            if (CastProtocol.exitRequest(data)) return CastInbound.DeviceExit
-            val touch = CastProtocol.inputEvent(data)
-            if (touch != null) {
-                onTouch(touch)
-                continue
-            }
-            Log.e("CastService", "[cast] unexpected frame length=${data.size}")
+    /** Reads inbound frames independently of the sender, including while the picture is idle. */
+    fun readFrame(): CastInbound? {
+        val first = try {
+            input.read()
+        } catch (_: SocketTimeoutException) {
+            return CastInbound.ReadIdle
+        }
+        if (first < 0) return null
+        val second = input.read()
+        if (first != 0x82 || second < 0) {
+            Log.e("CastService", "[cast] invalid frame header first=$first second=$second")
             return null
         }
+        val length = when {
+            second <= 125 -> second
+            second == 126 -> readLength(2)
+            else -> readLength(8)
+        }
+        if (length < 0 || length > CastProtocol.MAX_INBOUND_FRAME_BYTES) {
+            Log.e("CastService", "[cast] invalid frame length=$length")
+            return null
+        }
+        val data = ByteArray(length)
+        var offset = 0
+        while (offset < data.size) {
+            val read = input.read(data, offset, data.size - offset)
+            if (read < 0) {
+                Log.e("CastService", "[cast] frame socket closed offset=$offset")
+                return null
+            }
+            offset += read
+        }
+        CastProtocol.ackSequence(data)?.let { return CastInbound.Ack(it) }
+        if (CastProtocol.exitRequest(data)) return CastInbound.DeviceExit
+        CastProtocol.inputEvent(data)?.let { return CastInbound.Touch(it) }
+        Log.e("CastService", "[cast] unexpected frame length=${data.size}")
+        return null
     }
 
     private fun readLength(bytes: Int): Int {

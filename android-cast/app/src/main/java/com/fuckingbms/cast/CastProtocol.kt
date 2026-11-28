@@ -1,5 +1,6 @@
 package com.fuckingbms.cast
 
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -10,6 +11,8 @@ object CastProtocol {
     const val DEFAULT_JPEG_QUALITY = 80
     const val FALLBACK_JPEG_QUALITY = 80
     const val TARGET_FPS = 20
+    const val MAX_PIPELINE_FPS = 35
+    const val MAX_PIPELINE_FRAMES = 4
     const val FRAME_HEADER_BYTES = 7
     const val JPEG_FRAME: Byte = 1
     const val INPUT_TOUCH: Byte = 2
@@ -103,6 +106,60 @@ internal sealed interface CastInbound {
     /** Frame acknowledgement for the given JPEG sequence. */
     data class Ack(val sequence: Int) : CastInbound
 
+    data class Touch(val event: TouchEvent) : CastInbound
+
     /** The device ended the cast session; the phone must stop streaming and not retry. */
     object DeviceExit : CastInbound
+
+    /** No data was received before the socket timeout. No partial frame was consumed. */
+    object ReadIdle : CastInbound
+}
+
+/** Sender and ACK reader synchronize access on the same monitor as the latest captured frame. */
+internal class CastAckWindow<T : Any>(private val capacity: Int) {
+    data class Receipt<T>(val value: T, val acknowledgedAtNanos: Long)
+
+    private data class Pending<T>(
+        val sequence: Int,
+        val sentAtNanos: Long,
+        val value: T,
+        var written: Boolean = false,
+        var acknowledgedAtNanos: Long? = null,
+    )
+
+    init { require(capacity in 1..CastProtocol.MAX_PIPELINE_FRAMES) }
+
+    private val pending = ArrayDeque<Pending<T>>(capacity)
+    val hasRoom: Boolean get() = pending.size < capacity
+    val oldestSentAtNanos: Long? get() = pending.firstOrNull()?.sentAtNanos
+
+    fun reserve(sequence: Int, sentAtNanos: Long, value: T) {
+        check(hasRoom)
+        check(pending.lastOrNull()?.written != false)
+        pending.addLast(Pending(sequence, sentAtNanos, value))
+    }
+
+    fun completeWrite(): Receipt<T>? {
+        val entry = pending.last()
+        check(!entry.written)
+        entry.written = true
+        return retire(entry)
+    }
+
+    fun acknowledge(sequence: Int, acknowledgedAtNanos: Long, onPresented: (T) -> Unit = {}): Receipt<T>? {
+        val head = pending.firstOrNull()
+        if (head == null || sequence != head.sequence || head.acknowledgedAtNanos != null) {
+            throw IOException("投屏确认顺序错误：收到 $sequence，预期 ${head?.sequence ?: "无待确认画面"}")
+        }
+        head.acknowledgedAtNanos = acknowledgedAtNanos
+        onPresented(head.value)
+        return retire(head)
+    }
+
+    private fun retire(entry: Pending<T>): Receipt<T>? {
+        if (!entry.written) return null
+        val acknowledgedAtNanos = entry.acknowledgedAtNanos ?: return null
+        check(pending.removeFirst() === entry)
+        return Receipt(entry.value, acknowledgedAtNanos)
+    }
 }

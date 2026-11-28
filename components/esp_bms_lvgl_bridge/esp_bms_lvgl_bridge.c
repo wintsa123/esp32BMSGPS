@@ -140,10 +140,10 @@ static const char *TAG = "bms_lvgl_bridge";
 #define LVGL_FULL_REFRESH_DOUBLE_BUFFER false
 #endif
 /* Rows per I80 transfer on the full-frame path, and how many bounce buffers are
- * rotated so the next copy overlaps the transfer already in flight. 480 px x
- * 40 rows x 2 B = 37.5 KiB each; two of them cost the same internal DMA RAM as
- * the single 80-row buffer they replace. */
-#define LVGL_FULL_FRAME_CHUNK_ROWS 40U
+ * rotated so the next copy overlaps the transfer already in flight. At 480 px,
+ * two 20-row RGB565 buffers use 37.5 KiB of internal DMA RAM in total, leaving
+ * room for the Wi-Fi driver alongside active BLE connections. */
+#define LVGL_FULL_FRAME_CHUNK_ROWS 20U
 #define I80_BOUNCE_BUFFER_COUNT 2U
 
 static esp_lcd_panel_io_handle_t s_panel_io;
@@ -191,6 +191,8 @@ static bool s_panel_mirror_x;
 static bool s_touch_base_swap_xy;
 static bool s_touch_base_mirror_x;
 static bool s_touch_base_mirror_y;
+static uint16_t s_touch_raw_width;
+static uint16_t s_touch_raw_height;
 static bool s_backlight_pwm_ready;
 static bool s_xl9555_backlight;
 static uint8_t s_xl9555_output_port0;
@@ -232,6 +234,7 @@ static TickType_t s_touch_last_log_tick;
 static TickType_t s_touch_last_filter_log_tick;
 static bool s_touch_read_callback_logged;
 static bool s_touch_was_pressed;
+static bool s_touch_wait_for_release;
 static esp_bms_lvgl_touch_driver_t s_touch_driver = ESP_BMS_LVGL_TOUCH_NONE;
 static esp_bms_lvgl_native_gesture_t s_pending_native_gesture;
 #if ESP_BMS_PROFILE_TOUCH_GT1151
@@ -538,13 +541,13 @@ static void touch_display_to_canonical(uint16_t display_x,
         y = temporary;
     }
     if (mirror_x) {
-        x = (int32_t)s_physical_width - x;
+        x = (int32_t)s_touch_raw_width - 1 - x;
     }
     if (mirror_y) {
-        y = (int32_t)s_physical_height - y;
+        y = (int32_t)s_touch_raw_height - 1 - y;
     }
-    *canonical_x = clamp_coordinate(x, s_physical_width);
-    *canonical_y = clamp_coordinate(y, s_physical_height);
+    *canonical_x = clamp_coordinate(x, s_touch_raw_width - 1);
+    *canonical_y = clamp_coordinate(y, s_touch_raw_height - 1);
 }
 
 static void touch_canonical_to_display(int32_t canonical_x,
@@ -557,13 +560,13 @@ static void touch_canonical_to_display(int32_t canonical_x,
     bool mirror_y = false;
     touch_rotation_flags(s_rotation, &swap_xy, &mirror_x, &mirror_y);
 
-    int32_t x = clamp_coordinate(canonical_x, s_physical_width);
-    int32_t y = clamp_coordinate(canonical_y, s_physical_height);
+    int32_t x = clamp_coordinate(canonical_x, s_touch_raw_width - 1);
+    int32_t y = clamp_coordinate(canonical_y, s_touch_raw_height - 1);
     if (mirror_x) {
-        x = (int32_t)s_physical_width - x;
+        x = (int32_t)s_touch_raw_width - 1 - x;
     }
     if (mirror_y) {
-        y = (int32_t)s_physical_height - y;
+        y = (int32_t)s_touch_raw_height - 1 - y;
     }
     if (swap_xy) {
         const int32_t temporary = x;
@@ -571,16 +574,8 @@ static void touch_canonical_to_display(int32_t canonical_x,
         y = temporary;
     }
 
-    const int32_t display_width = (s_rotation == ESP_BMS_DISPLAY_ROTATION_LANDSCAPE ||
-                                   s_rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE)
-                                      ? s_physical_height
-                                      : s_physical_width;
-    const int32_t display_height = (s_rotation == ESP_BMS_DISPLAY_ROTATION_LANDSCAPE ||
-                                    s_rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE)
-                                       ? s_physical_width
-                                       : s_physical_height;
-    *display_x = (uint16_t)clamp_coordinate(x, display_width - 1);
-    *display_y = (uint16_t)clamp_coordinate(y, display_height - 1);
+    *display_x = (uint16_t)x;
+    *display_y = (uint16_t)y;
 }
 
 static bool touch_calibration_valid(const touch_calibration_t *calibration)
@@ -588,16 +583,16 @@ static bool touch_calibration_valid(const touch_calibration_t *calibration)
     if (!calibration || calibration->version != TOUCH_CALIBRATION_VERSION) {
         return false;
     }
-    const int32_t x_span = calibration->x_max - calibration->x_min;
-    const int32_t y_span = calibration->y_max - calibration->y_min;
-    return x_span >= (int32_t)s_physical_width / 2 &&
-           x_span <= (int32_t)s_physical_width * 2 &&
-           y_span >= (int32_t)s_physical_height / 2 &&
-           y_span <= (int32_t)s_physical_height * 2 &&
-           calibration->x_min >= -(int32_t)s_physical_width &&
-           calibration->x_max <= (int32_t)s_physical_width * 2 &&
-           calibration->y_min >= -(int32_t)s_physical_height &&
-           calibration->y_max <= (int32_t)s_physical_height * 2;
+    const int64_t x_span = (int64_t)calibration->x_max - calibration->x_min;
+    const int64_t y_span = (int64_t)calibration->y_max - calibration->y_min;
+    return x_span >= (int32_t)s_touch_raw_width / 2 &&
+           x_span <= (int32_t)s_touch_raw_width * 2 &&
+           y_span >= (int32_t)s_touch_raw_height / 2 &&
+           y_span <= (int32_t)s_touch_raw_height * 2 &&
+           calibration->x_min >= -(int32_t)s_touch_raw_width &&
+           calibration->x_max <= (int32_t)s_touch_raw_width * 2 &&
+           calibration->y_min >= -(int32_t)s_touch_raw_height &&
+           calibration->y_max <= (int32_t)s_touch_raw_height * 2;
 }
 
 static bool touch_calibration_supported(void)
@@ -615,23 +610,21 @@ static int32_t touch_calibration_map(int32_t value, int32_t minimum, int32_t max
     return clamp_coordinate((int32_t)(scaled / span), output_max);
 }
 
-static void touch_calibration_apply(esp_lcd_touch_point_data_t *points, uint8_t count)
+static void touch_map_points_to_display(esp_lcd_touch_point_data_t *points, uint8_t count)
 {
-    if (!touch_calibration_supported() || !s_touch_calibration_valid || !points) {
-        return;
-    }
     for (uint8_t index = 0; index < count; ++index) {
-        int32_t canonical_x = 0;
-        int32_t canonical_y = 0;
-        touch_display_to_canonical(points[index].x, points[index].y, &canonical_x, &canonical_y);
-        canonical_x = touch_calibration_map(canonical_x,
-                                            s_touch_calibration.x_min,
-                                            s_touch_calibration.x_max,
-                                            s_physical_width - 1);
-        canonical_y = touch_calibration_map(canonical_y,
-                                            s_touch_calibration.y_min,
-                                            s_touch_calibration.y_max,
-                                            s_physical_height - 1);
+        int32_t canonical_x = points[index].x;
+        int32_t canonical_y = points[index].y;
+        if (s_touch_calibration_valid) {
+            canonical_x = touch_calibration_map(canonical_x,
+                                                s_touch_calibration.x_min,
+                                                s_touch_calibration.x_max,
+                                                s_touch_raw_width - 1);
+            canonical_y = touch_calibration_map(canonical_y,
+                                                s_touch_calibration.y_min,
+                                                s_touch_calibration.y_max,
+                                                s_touch_raw_height - 1);
+        }
         touch_canonical_to_display(canonical_x, canonical_y, &points[index].x, &points[index].y);
     }
 }
@@ -991,40 +984,17 @@ static void panel_rotation_flags(esp_bms_display_rotation_t rotation,
 
 static void touch_rotation_flags(esp_bms_display_rotation_t rotation, bool *swap_xy, bool *mirror_x, bool *mirror_y)
 {
-    bool swap = s_touch_base_swap_xy;
-    bool x_mirror = s_touch_base_mirror_x;
-    bool y_mirror = s_touch_base_mirror_y;
-
-    switch (rotation) {
-    case ESP_BMS_DISPLAY_ROTATION_PORTRAIT:
-        swap = !s_touch_base_swap_xy;
-        x_mirror = !s_touch_base_mirror_x;
-        y_mirror = s_touch_base_mirror_y;
-        break;
-    case ESP_BMS_DISPLAY_ROTATION_INVERTED_PORTRAIT:
-        swap = !s_touch_base_swap_xy;
-        x_mirror = s_touch_base_mirror_x;
-        y_mirror = !s_touch_base_mirror_y;
-        break;
-    case ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE:
-        swap = s_touch_base_swap_xy;
-        x_mirror = !s_touch_base_mirror_x;
-        y_mirror = !s_touch_base_mirror_y;
-        break;
-    case ESP_BMS_DISPLAY_ROTATION_LANDSCAPE:
-    default:
-        break;
-    }
-
-    *swap_xy = swap;
-    *mirror_x = x_mirror;
-    *mirror_y = y_mirror;
-}
-
-static void touch_coordinate_range(bool swap_xy, uint16_t hres, uint16_t vres, uint16_t *x_max, uint16_t *y_max)
-{
-    *x_max = swap_xy ? vres : hres;
-    *y_max = swap_xy ? hres : vres;
+    /* 方向变化以板型的横屏为基准。驱动坐标先镜像再交换，
+     * 因此要把横屏轴上的镜像换算回触摸控制器的原始轴。 */
+    const bool landscape_mirror_x = rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_PORTRAIT ||
+                                    rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE;
+    const bool landscape_mirror_y = rotation == ESP_BMS_DISPLAY_ROTATION_PORTRAIT ||
+                                    rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE;
+    const bool portrait = rotation == ESP_BMS_DISPLAY_ROTATION_PORTRAIT ||
+                          rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_PORTRAIT;
+    *swap_xy = s_touch_base_swap_xy != portrait;
+    *mirror_x = s_touch_base_mirror_x != (s_touch_base_swap_xy ? landscape_mirror_y : landscape_mirror_x);
+    *mirror_y = s_touch_base_mirror_y != (s_touch_base_swap_xy ? landscape_mirror_x : landscape_mirror_y);
 }
 
 static esp_err_t configure_backlight(gpio_num_t pin, int on_level)
@@ -1104,37 +1074,23 @@ static esp_err_t set_backlight(gpio_num_t pin, int level)
     return esp_bms_lvgl_bridge_set_brightness(level ? 100U : 0U);
 }
 
-static esp_err_t apply_touch_rotation(esp_bms_display_rotation_t rotation)
+static void reset_touch_after_rotation(void)
 {
     if (!s_touch) {
-        return ESP_OK;
+        return;
     }
 
-    bool swap_xy = false;
-    bool mirror_x = false;
-    bool mirror_y = false;
-    touch_rotation_flags(rotation, &swap_xy, &mirror_x, &mirror_y);
-
-    const uint16_t hres = (rotation == ESP_BMS_DISPLAY_ROTATION_LANDSCAPE ||
-                           rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE)
-                              ? s_physical_height
-                              : s_physical_width;
-    const uint16_t vres = (rotation == ESP_BMS_DISPLAY_ROTATION_LANDSCAPE ||
-                           rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE)
-                              ? s_physical_width
-                              : s_physical_height;
-    touch_coordinate_range(swap_xy, hres, vres, &s_touch->config.x_max, &s_touch->config.y_max);
-
-    ESP_RETURN_ON_ERROR(esp_lcd_touch_set_swap_xy(s_touch, swap_xy), TAG, "set touch swap_xy failed");
-    ESP_RETURN_ON_ERROR(esp_lcd_touch_set_mirror_x(s_touch, mirror_x), TAG, "set touch mirror_x failed");
-    ESP_RETURN_ON_ERROR(esp_lcd_touch_set_mirror_y(s_touch, mirror_y), TAG, "set touch mirror_y failed");
-    ESP_LOGI(TAG, "touch rotation swap_xy=%s mirror_x=%s mirror_y=%s x_max=%u y_max=%u",
-             swap_xy ? "yes" : "no",
-             mirror_x ? "yes" : "no",
-             mirror_y ? "yes" : "no",
-             (unsigned)s_touch->config.x_max,
-             (unsigned)s_touch->config.y_max);
-    return ESP_OK;
+    s_touch_wait_for_release |= s_touch_filter.pressed;
+    touch_filter_reset();
+    s_touch_was_pressed = false;
+    s_cast_touch_hold_valid = false;
+    s_pending_native_gesture = ESP_BMS_LVGL_NATIVE_GESTURE_NONE;
+    if (s_touch_indev && !s_cast_mode) {
+        lv_indev_reset(s_touch_indev, NULL);
+        /* IRQ 模式在下一个硬件中断前会返回上一个采样点。 */
+        (void)esp_lv_adapter_touch_notify_interrupt(s_touch_indev);
+    }
+    ESP_LOGI(TAG, "touch rotation=%u, cached points cleared", (unsigned)s_rotation);
 }
 
 esp_err_t esp_bms_lvgl_bridge_set_rotation(esp_bms_display_rotation_t rotation)
@@ -1150,9 +1106,8 @@ esp_err_t esp_bms_lvgl_bridge_set_rotation(esp_bms_display_rotation_t rotation)
     panel_rotation_flags(rotation, &swap_xy, &mirror_x, &mirror_y);
     ESP_RETURN_ON_ERROR(esp_lcd_panel_swap_xy(s_panel, swap_xy), TAG, "set panel swap_xy failed");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_mirror(s_panel, mirror_x, mirror_y), TAG, "set panel mirror failed");
-    ESP_RETURN_ON_ERROR(apply_touch_rotation(rotation), TAG, "set touch rotation failed");
-
     s_rotation = rotation;
+    reset_touch_after_rotation();
     if (s_display) {
         const uint16_t hres = (rotation == ESP_BMS_DISPLAY_ROTATION_LANDSCAPE ||
                                rotation == ESP_BMS_DISPLAY_ROTATION_INVERTED_LANDSCAPE)
@@ -1328,11 +1283,15 @@ static esp_err_t touch_read_with_diagnostics(esp_lcd_touch_handle_t tp,
      * polling or IRQ reads, the controller refreshes coordinates periodically and the
      * ready bit is clear between frames while the finger is still down. */
     if (gt1151_status_ret == ESP_OK &&
-        (gt1151_status & GT1151_POINT_STATUS_READY_BIT) == 0U &&
-        s_touch_filter.accepted_point_valid && points && count && max_count > 0U) {
-        points[0] = s_touch_filter.accepted_point;
-        *count = 1U;
-        return ESP_OK;
+        (gt1151_status & GT1151_POINT_STATUS_READY_BIT) == 0U) {
+        if (s_touch_wait_for_release) {
+            return ESP_OK;
+        }
+        if (s_touch_filter.accepted_point_valid && points && count && max_count > 0U) {
+            points[0] = s_touch_filter.accepted_point;
+            *count = 1U;
+            return ESP_OK;
+        }
     }
 #endif
 
@@ -1364,8 +1323,14 @@ static esp_err_t touch_read_with_diagnostics(esp_lcd_touch_handle_t tp,
         return ret;
     }
 
+    if (s_touch_wait_for_release && count) {
+        s_touch_wait_for_release = *count != 0U;
+        *count = 0;
+        return ESP_OK;
+    }
+
     if (count && *count > 0U) {
-        touch_calibration_apply(points, *count);
+        touch_map_points_to_display(points, *count);
         const touch_filter_result_t filter_result = touch_filter_apply(&points[0], now);
         if (filter_result == TOUCH_FILTER_HOLD) {
             *count = 0;
@@ -1524,7 +1489,7 @@ static void cast_overlay_dot(uint16_t *buffer,
 }
 
 /* Paints the recent touch trail and the current contact point over one decoded frame. */
-static void cast_overlay_touch(uint8_t *buffer, uint16_t width, uint16_t height)
+static void cast_overlay_touch(uint8_t *buffer, uint16_t width, uint16_t height, unsigned scale)
 {
     if (!buffer || width == 0U || height == 0U) {
         return;
@@ -1552,20 +1517,22 @@ static void cast_overlay_touch(uint8_t *buffer, uint16_t width, uint16_t height)
             cast_overlay_fade(CAST_TRAIL_RGB565,
                               (uint32_t)(CAST_TRAIL_TTL_US - age_us),
                               (uint32_t)CAST_TRAIL_TTL_US);
+        const int x = points[index].x / scale;
+        const int y = points[index].y / scale;
         if (previous_x >= 0) {
             cast_overlay_line(pixels,
                               width,
                               height,
                               previous_x,
                               previous_y,
-                              points[index].x,
-                              points[index].y,
+                              x,
+                              y,
                               color);
         }
-        previous_x = points[index].x;
-        previous_y = points[index].y;
-        last_x = points[index].x;
-        last_y = points[index].y;
+        previous_x = x;
+        previous_y = y;
+        last_x = x;
+        last_y = y;
     }
     if (last_x < 0) {
         return;
@@ -1646,7 +1613,7 @@ esp_err_t esp_bms_lvgl_bridge_read_cast_touch(uint16_t *x, uint16_t *y, bool *pr
         return ESP_OK;
     }
 
-    touch_calibration_apply(points, count);
+    touch_map_points_to_display(points, count);
     s_cast_touch_hold = points[0];
     s_cast_touch_hold_valid = true;
     *x = points[0].x;
@@ -1656,34 +1623,23 @@ esp_err_t esp_bms_lvgl_bridge_read_cast_touch(uint16_t *x, uint16_t *y, bool *pr
     return ESP_OK;
 }
 
-static esp_lcd_touch_config_t make_touch_config(const esp_bms_lvgl_bridge_config_t *config,
-                                                uint16_t hres,
-                                                uint16_t vres)
+static esp_lcd_touch_config_t make_touch_config(const esp_bms_lvgl_bridge_config_t *config)
 {
     s_touch_base_swap_xy = config->touch_swap_xy;
     s_touch_base_mirror_x = config->touch_mirror_x;
     s_touch_base_mirror_y = config->touch_mirror_y;
 
-    bool touch_swap_xy = false;
-    bool touch_mirror_x = false;
-    bool touch_mirror_y = false;
-    touch_rotation_flags(config->rotation, &touch_swap_xy, &touch_mirror_x, &touch_mirror_y);
-    uint16_t touch_x_max = 0;
-    uint16_t touch_y_max = 0;
-    touch_coordinate_range(touch_swap_xy, hres, vres, &touch_x_max, &touch_y_max);
+    /* 控制器始终输出同一原始坐标系，供方向转换和持久化校准共用。 */
+    s_touch_raw_width = s_touch_base_swap_xy ? config->physical_width : config->physical_height;
+    s_touch_raw_height = s_touch_base_swap_xy ? config->physical_height : config->physical_width;
     return (esp_lcd_touch_config_t) {
-        .x_max = touch_x_max,
-        .y_max = touch_y_max,
+        .x_max = s_touch_raw_width,
+        .y_max = s_touch_raw_height,
         .rst_gpio_num = config->pin_touch_reset,
         .int_gpio_num = config->touch_use_irq ? config->pin_touch_irq : GPIO_NUM_NC,
         .levels = {
             .reset = config->touch_reset_level,
             .interrupt = config->touch_irq_level,
-        },
-        .flags = {
-            .swap_xy = touch_swap_xy,
-            .mirror_x = touch_mirror_x,
-            .mirror_y = touch_mirror_y,
         },
     };
 }
@@ -1701,9 +1657,7 @@ static esp_err_t register_touch(const esp_bms_lvgl_bridge_config_t *config)
 }
 
 #if ESP_BMS_PROFILE_TOUCH_XPT2046
-static esp_err_t init_touch_xpt2046(const esp_bms_lvgl_bridge_config_t *config,
-                                    uint16_t hres,
-                                    uint16_t vres)
+static esp_err_t init_touch_xpt2046(const esp_bms_lvgl_bridge_config_t *config)
 {
     ESP_RETURN_ON_FALSE(config->pin_touch_sclk != GPIO_NUM_NC &&
                             config->pin_touch_mosi != GPIO_NUM_NC &&
@@ -1725,16 +1679,14 @@ static esp_err_t init_touch_xpt2046(const esp_bms_lvgl_bridge_config_t *config,
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI3_HOST,
                                                    &touch_io_config, &s_touch_io),
                         TAG, "create touch panel IO failed");
-    const esp_lcd_touch_config_t touch_config = make_touch_config(config, hres, vres);
+    const esp_lcd_touch_config_t touch_config = make_touch_config(config);
     ESP_RETURN_ON_ERROR(esp_lcd_touch_new_spi_xpt2046(s_touch_io, &touch_config, &s_touch),
                         TAG, "create XPT2046 touch failed");
     return register_touch(config);
 }
 #endif
 
-static esp_err_t init_touch_i2c(const esp_bms_lvgl_bridge_config_t *config,
-                                uint16_t hres,
-                                uint16_t vres)
+static esp_err_t init_touch_i2c(const esp_bms_lvgl_bridge_config_t *config)
 {
     ESP_RETURN_ON_FALSE(config->pin_touch_sda != GPIO_NUM_NC &&
                             config->pin_touch_scl != GPIO_NUM_NC &&
@@ -1764,7 +1716,7 @@ static esp_err_t init_touch_i2c(const esp_bms_lvgl_bridge_config_t *config,
                         TAG, "create touch I2C panel IO failed");
 #if ESP_BMS_PROFILE_TOUCH_FT5X06 || ESP_BMS_PROFILE_TOUCH_GT1151 || \
     ESP_BMS_PROFILE_TOUCH_GT911 || ESP_BMS_PROFILE_TOUCH_CST816S
-    const esp_lcd_touch_config_t touch_config = make_touch_config(config, hres, vres);
+    const esp_lcd_touch_config_t touch_config = make_touch_config(config);
 #endif
 #if ESP_BMS_PROFILE_TOUCH_FT5X06
     if (config->touch_driver == ESP_BMS_LVGL_TOUCH_FT5X06) {
@@ -1796,7 +1748,7 @@ static esp_err_t init_touch_i2c(const esp_bms_lvgl_bridge_config_t *config,
     return register_touch(config);
 }
 
-static esp_err_t init_touch(const esp_bms_lvgl_bridge_config_t *config, uint16_t hres, uint16_t vres)
+static esp_err_t init_touch(const esp_bms_lvgl_bridge_config_t *config)
 {
     if (config->touch_driver == ESP_BMS_LVGL_TOUCH_NONE) {
         ESP_LOGI(TAG, "touch disabled by profile");
@@ -1807,13 +1759,13 @@ static esp_err_t init_touch(const esp_bms_lvgl_bridge_config_t *config, uint16_t
     switch (config->touch_driver) {
  #if ESP_BMS_PROFILE_TOUCH_XPT2046
     case ESP_BMS_LVGL_TOUCH_XPT2046:
-        return init_touch_xpt2046(config, hres, vres);
+        return init_touch_xpt2046(config);
  #endif
     case ESP_BMS_LVGL_TOUCH_FT5X06:
     case ESP_BMS_LVGL_TOUCH_GT1151:
     case ESP_BMS_LVGL_TOUCH_GT911:
     case ESP_BMS_LVGL_TOUCH_CST816S:
-        return init_touch_i2c(config, hres, vres);
+        return init_touch_i2c(config);
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -1930,7 +1882,9 @@ static esp_err_t i80_draw_bitmap_full_frame(lv_display_t *disp,
                                             const void *color_map, void *user_ctx)
 {
     (void)disp;
-    (void)user_ctx;
+    /* The cast path passes a non-null context for 2× nearest-neighbor scaling.
+     * The registered LVGL callback always receives a null context. */
+    const bool half_resolution = user_ctx != NULL;
     ESP_RETURN_ON_FALSE(color_map && x_end > x_start && y_end > y_start,
                         ESP_ERR_INVALID_ARG, TAG, "invalid I80 draw area");
     const size_t row_bytes = (size_t)(x_end - x_start) * sizeof(uint16_t);
@@ -1956,11 +1910,29 @@ static esp_err_t i80_draw_bitmap_full_frame(lv_display_t *disp,
         ESP_RETURN_ON_ERROR(i80_wait_for_transfers(buffer_count - 1U), TAG,
                             "I80 draw buffer is busy");
 
-        memcpy(dst, src, chunk_bytes);
-        lv_draw_sw_rgb565_swap(dst, (uint32_t)rows * (uint32_t)(x_end - x_start));
+        if (half_resolution) {
+            const size_t half_width = (size_t)(x_end - x_start) / 2U;
+            for (int row = 0; row < rows; ++row) {
+                uint8_t *row_dst = (uint8_t *)dst + (size_t)row * row_bytes;
+                const size_t source_row = (size_t)(y - y_start + row) / 2U;
+                if (row > 0 && ((y - y_start + row) & 1) != 0) {
+                    memcpy(row_dst, row_dst - row_bytes, row_bytes);
+                    continue;
+                }
+                const uint16_t *row_src = (const uint16_t *)src + source_row * half_width;
+                uint32_t *pixels = (uint32_t *)row_dst;
+                for (size_t column = 0U; column < half_width; ++column) {
+                    const uint32_t pixel = __builtin_bswap16(row_src[column]);
+                    pixels[column] = (pixel << 16) | pixel;
+                }
+            }
+        } else {
+            memcpy(dst, src, chunk_bytes);
+            lv_draw_sw_rgb565_swap(dst, (uint32_t)rows * (uint32_t)(x_end - x_start));
+            src += chunk_bytes;
+        }
         ESP_RETURN_ON_ERROR(i80_submit_bitmap(panel, x_start, y, x_end, y + rows, dst), TAG,
                             "submit I80 draw chunk failed");
-        src += chunk_bytes;
         buffer_index = (buffer_index + 1U) % buffer_count;
     }
     return ESP_OK;
@@ -2282,7 +2254,7 @@ esp_err_t esp_bms_lvgl_bridge_init(const esp_bms_lvgl_bridge_config_t *config)
     }
 #endif
 
-    ESP_RETURN_ON_ERROR(init_touch(config, hres, vres), TAG, "init touch failed");
+    ESP_RETURN_ON_ERROR(init_touch(config), TAG, "init touch failed");
     ESP_RETURN_ON_ERROR(set_backlight(config->pin_backlight, config->backlight_on_level),
                         TAG, "turn backlight on failed");
 
@@ -2397,7 +2369,13 @@ esp_err_t esp_bms_lvgl_bridge_present_jpeg(uint32_t sequence,
     };
     jpeg_dec_header_info_t header = { 0 };
     jpeg_error_t jpeg_ret = jpeg_dec_parse_header(s_cast_decoder, &io, &header);
-    if (jpeg_ret != JPEG_ERR_OK || header.width != expected_width || header.height != expected_height) {
+    bool half_resolution = false;
+#if ESP_BMS_PROFILE_PANEL_ST7796
+    half_resolution = s_i80_draw_buffer[0] && header.width * 2U == expected_width &&
+                      header.height * 2U == expected_height;
+#endif
+    if (jpeg_ret != JPEG_ERR_OK ||
+        (!half_resolution && (header.width != expected_width || header.height != expected_height))) {
         ESP_LOGE(TAG,
                  "cast JPEG seq=%u header failed: err=%d got=%ux%u expected=%ux%u",
                  (unsigned)sequence,
@@ -2419,7 +2397,7 @@ esp_err_t esp_bms_lvgl_bridge_present_jpeg(uint32_t sequence,
         metrics->decode_us = cast_elapsed_us(decode_started_us);
     }
     /* Overlay the touch feedback onto the decoded frame before it reaches the panel. */
-    cast_overlay_touch(s_cast_frame_buffer, expected_width, expected_height);
+    cast_overlay_touch(s_cast_frame_buffer, header.width, header.height, half_resolution ? 2U : 1U);
 
     const int64_t present_started_us = esp_timer_get_time();
     ESP_RETURN_ON_ERROR(esp_bms_lvgl_bridge_set_rotation(rotation), TAG,
@@ -2434,7 +2412,8 @@ esp_err_t esp_bms_lvgl_bridge_present_jpeg(uint32_t sequence,
         /* 复用 I80 的双缓冲连续提交整帧，等最后一块显示完才确认该帧。 */
         present_result = i80_draw_bitmap_full_frame(s_display, s_panel, 0, 0,
                                                      expected_width, expected_height,
-                                                     s_cast_frame_buffer, NULL);
+                                                     s_cast_frame_buffer,
+                                                     half_resolution ? &half_resolution : NULL);
         if (present_result == ESP_OK) {
             present_result = i80_wait_for_transfers(0U);
         }
@@ -2577,12 +2556,12 @@ esp_err_t esp_bms_lvgl_bridge_add_touch_calibration_sample(uint8_t target_index,
     };
     const bool valid = touch_calibration_axis(s_touch_calibration_session.observed_x,
                                               s_touch_calibration_session.target_x,
-                                              s_physical_width,
+                                              s_touch_raw_width - 1,
                                               &calibration.x_min,
                                               &calibration.x_max) &&
                        touch_calibration_axis(s_touch_calibration_session.observed_y,
                                               s_touch_calibration_session.target_y,
-                                              s_physical_height,
+                                              s_touch_raw_height - 1,
                                               &calibration.y_min,
                                               &calibration.y_max) &&
                        touch_calibration_valid(&calibration);
@@ -2611,10 +2590,7 @@ esp_err_t esp_bms_lvgl_bridge_add_touch_calibration_sample(uint8_t target_index,
 
 void esp_bms_lvgl_bridge_cancel_touch_calibration(void)
 {
-    if (!touch_calibration_supported()) {
-        return;
-    }
-    if (!s_touch_calibration_session.active) {
+    if (!touch_calibration_supported() || !s_touch_calibration_session.active) {
         return;
     }
     touch_calibration_restore_previous();

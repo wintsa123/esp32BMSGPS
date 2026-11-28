@@ -47,6 +47,8 @@ internal object CompanionFrame {
         return result.toByteArray()
     }
 
+    class Cancelled : java.util.concurrent.CancellationException("frame replaced")
+
     fun send(
         transport: DeviceTransport,
         slot: Int,
@@ -60,7 +62,7 @@ internal object CompanionFrame {
         val encoded = encode(pixels)
         val id = ids.getAndIncrement() and Int.MAX_VALUE
         fun post(operation: String, body: JSONObject = JSONObject()) {
-            check(!cancelled()) { "frame replaced" }
+            if (cancelled()) throw Cancelled()
             transport.request("POST", "/api/companion", body.put("op", operation).put("slot", slot).put("frame", id))
         }
         post("begin", JSONObject().put("width", bitmap.width).put("height", bitmap.height))

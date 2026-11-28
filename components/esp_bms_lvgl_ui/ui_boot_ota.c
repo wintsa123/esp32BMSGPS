@@ -3,6 +3,7 @@
  * 由 ui_split.py 从 esp_bms_lvgl_ui.c 拆分生成（按功能模块）。
  */
 #include "esp_bms_lvgl_ui_internal.h"
+#include "ui_boot_gauge_assets.inc"
 
 bool boot_animation_style_is_available(uint8_t style)
 {
@@ -41,55 +42,8 @@ static lv_obj_t *boot_line(lv_obj_t *parent,
     return line;
 }
 
-static void boot_gauge_brand_spin_anim_cb(void *obj, int32_t angle)
-{
-    (void)obj;
-    const int32_t phase = angle % 3600;
-    const int32_t half_turn = phase % 1800;
-    const int32_t edge = half_turn <= 900 ? half_turn : 1800 - half_turn;
-    const int32_t scale_x = 256 - ((edge * 196) / 900);
-    const int32_t scale_y = 256 - ((edge * 16) / 900);
-    const int32_t perspective = (phase < 1800 ? 1 : -1) * ((edge * 16) / 900);
-    const int32_t center_x = s_ui.width / 2;
-    const int32_t center_y = s_ui.height / 2;
-
-    for (uint32_t index = 0U; index < BOOT_BRAND_PART_COUNT; ++index) {
-        const boot_brand_part_t *part = &s_ui.boot_brand_parts[index];
-        if (!part->obj) {
-            continue;
-        }
-        const int32_t width = (part->width * scale_x) / 256;
-        const int32_t height = (part->height * scale_y) / 256;
-        const int32_t part_center_x = part->x + part->width / 2;
-        const int32_t part_center_y = part->y + part->height / 2;
-        const int32_t x = center_x + ((part_center_x - center_x) * scale_x) / 256 - width / 2 +
-                          ((part_center_y - center_y) * perspective) / 64;
-        const int32_t y = center_y + ((part_center_y - center_y) * scale_y) / 256 - height / 2;
-        lv_obj_set_pos(part->obj, x, y);
-        lv_obj_set_size(part->obj, width > 0 ? width : 1, height > 0 ? height : 1);
-    }
-}
-
-static void boot_gauge_brand_set_hidden(bool hidden)
-{
-    for (uint32_t index = 0U; index < BOOT_BRAND_PART_COUNT; ++index) {
-        set_obj_hidden(s_ui.boot_brand_parts[index].obj, hidden);
-    }
-}
-
-static void boot_gauge_brand_hide(void)
-{
-    if (!s_ui.boot_brand_mark) {
-        return;
-    }
-    lv_anim_delete(s_ui.boot_brand_mark, boot_gauge_brand_spin_anim_cb);
-    boot_gauge_brand_spin_anim_cb(s_ui.boot_brand_mark, 0);
-    boot_gauge_brand_set_hidden(true);
-}
-
 static void boot_overlay_delete(void)
 {
-    boot_gauge_brand_hide();
     if (s_ui.boot_overlay) {
         lv_obj_delete(s_ui.boot_overlay);
     }
@@ -99,7 +53,6 @@ static void boot_overlay_delete(void)
     s_ui.boot_scan_line = NULL;
     s_ui.boot_brand_mark = NULL;
     s_ui.boot_rr_mark = NULL;
-    memset(s_ui.boot_brand_parts, 0, sizeof(s_ui.boot_brand_parts));
     memset(s_ui.boot_charge_segments, 0, sizeof(s_ui.boot_charge_segments));
 }
 
@@ -244,212 +197,27 @@ static void boot_charge_create(void)
     lv_obj_move_foreground(s_ui.boot_scan_line);
 }
 
-static bool boot_gauge_brand_part_register(lv_obj_t *obj,
-                                           int32_t x,
-                                           int32_t y,
-                                           int32_t width,
-                                           int32_t height)
+static lv_obj_t *boot_gauge_image_create(lv_obj_t *parent, const lv_image_dsc_t *source)
 {
-    for (uint32_t index = 0U; index < BOOT_BRAND_PART_COUNT; ++index) {
-        boot_brand_part_t *part = &s_ui.boot_brand_parts[index];
-        if (part->obj) {
-            continue;
-        }
-        part->obj = obj;
-        part->x = (int16_t)x;
-        part->y = (int16_t)y;
-        part->width = (int16_t)width;
-        part->height = (int16_t)height;
-        return true;
-    }
-    return false;
-}
-
-static lv_obj_t *boot_gauge_brand_part_create(lv_obj_t *parent,
-                                               int32_t x,
-                                               int32_t y,
-                                               int32_t width,
-                                               int32_t height,
-                                               lv_color_t color,
-                                               int32_t radius)
-{
-    lv_obj_t *part = boot_line(parent, x, y, width, height, color, LV_OPA_COVER);
-    if (!boot_gauge_brand_part_register(part, x, y, width, height)) {
-        lv_obj_delete(part);
-        return NULL;
-    }
-    lv_obj_set_style_radius(part, radius, LV_PART_MAIN);
-    return part;
-}
-
-static lv_obj_t *boot_gauge_brand_label_create(lv_obj_t *parent,
-                                                int32_t x,
-                                                int32_t y,
-                                                int32_t width,
-                                                int32_t height,
-                                                const char *text,
-                                                const lv_font_t *font,
-                                                lv_color_t color)
-{
-    lv_obj_t *part = label(parent, x, y, width, height, font);
-    if (!boot_gauge_brand_part_register(part, x, y, width, height)) {
-        lv_obj_delete(part);
-        return NULL;
-    }
-    lv_label_set_text_static(part, text);
-    lv_obj_set_style_text_color(part, color, LV_PART_MAIN);
-    lv_obj_set_style_text_align(part, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    return part;
-}
-
-static lv_obj_t *boot_gauge_bmw_badge_create(lv_obj_t *parent, int32_t size)
-{
-    const int32_t x = (s_ui.width - size) / 2;
-    const int32_t y = (s_ui.height - size) / 2;
-    const int32_t face = size - 38;
-    const int32_t inner = face + 6;
-    const int32_t tile = face / 2;
-    const int32_t face_x = x + (size - face) / 2;
-    const int32_t face_y = y + (size - face) / 2;
-    const int32_t label_h = (int32_t)lv_font_montserrat_14.line_height;
-    lv_obj_t *mark = boot_gauge_brand_part_create(parent,
-                                                   x,
-                                                   y,
-                                                   size,
-                                                   size,
-                                                   COLOR_DASHBOARD_BG,
-                                                   LV_RADIUS_CIRCLE);
-    lv_obj_set_style_border_width(mark, 3, LV_PART_MAIN);
-    lv_obj_set_style_border_color(mark, COLOR_MUTED, LV_PART_MAIN);
-    lv_obj_set_style_border_opa(mark, LV_OPA_COVER, LV_PART_MAIN);
-    (void)boot_gauge_brand_part_create(parent,
-                                       x + (size - inner) / 2,
-                                       y + (size - inner) / 2,
-                                       inner,
-                                       inner,
-                                       COLOR_MUTED,
-                                       LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent,
-                                       face_x - 2,
-                                       face_y - 2,
-                                       face + 4,
-                                       face + 4,
-                                       COLOR_WHITE,
-                                       LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent, face_x, face_y, tile, tile,
-                                       COLOR_BOOT_BLUE, 0);
-    (void)boot_gauge_brand_part_create(parent, face_x + tile, face_y + tile, tile, tile,
-                                       COLOR_BOOT_BLUE, 0);
-    (void)boot_gauge_brand_part_create(parent,
-                                       face_x + tile - 1,
-                                       face_y,
-                                       2,
-                                       face,
-                                       COLOR_MUTED,
-                                       0);
-    (void)boot_gauge_brand_part_create(parent,
-                                       face_x,
-                                       face_y + tile - 1,
-                                       face,
-                                       2,
-                                       COLOR_MUTED,
-                                       0);
-    (void)boot_gauge_brand_label_create(parent,
-                                        x + 8,
-                                        y + size / 3 - label_h / 2,
-                                        16,
-                                        label_h,
-                                        "B",
-                                        &lv_font_montserrat_14,
-                                        COLOR_WHITE);
-    (void)boot_gauge_brand_label_create(parent,
-                                        x + size / 2 - 8,
-                                        y + 2,
-                                        16,
-                                        label_h,
-                                        "M",
-                                        &lv_font_montserrat_14,
-                                        COLOR_WHITE);
-    (void)boot_gauge_brand_label_create(parent,
-                                        x + size - 24,
-                                        y + size / 3 - label_h / 2,
-                                        16,
-                                        label_h,
-                                        "W",
-                                        &lv_font_montserrat_14,
-                                        COLOR_WHITE);
-    return mark;
-}
-
-static lv_obj_t *boot_gauge_honda_badge_create(lv_obj_t *parent,
-                                                int32_t width,
-                                                int32_t height)
-{
-    const int32_t x = (s_ui.width - width) / 2;
-    const int32_t y = (s_ui.height - height) / 2;
-    const int32_t base_y = y + height - 18;
-    lv_obj_t *mark = boot_gauge_brand_part_create(parent, x + 8, base_y,
-                                                   width - 16, 8,
-                                                   COLOR_FIREBLADE_RED, LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent, x + 15, base_y - 6, width / 3, 7,
-                                        COLOR_FIREBLADE_RED, LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent, x + width / 4, base_y - 12, width / 2, 7,
-                                        COLOR_FIREBLADE_RED, LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent, x + width / 2 - 4, base_y - 18,
-                                        width / 2 - 8, 7, COLOR_FIREBLADE_RED,
-                                        LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent, x + (width * 2) / 3 - 8, base_y - 24,
-                                        width / 3, 7, COLOR_FIREBLADE_RED, LV_RADIUS_CIRCLE);
-    (void)boot_gauge_brand_part_create(parent, x + width - width / 3, base_y - 30,
-                                        width / 5, 7, COLOR_FIREBLADE_RED, LV_RADIUS_CIRCLE);
-    return mark;
-}
-
-static lv_obj_t *boot_gauge_rr_mark_create(lv_obj_t *parent)
-{
-    const int32_t width = s_ui.width < 280 ? 108 : 132;
-    const int32_t height = (int32_t)lv_font_montserrat_48.line_height + 4;
-    lv_obj_t *mark = label(parent,
-                           (s_ui.width - width) / 2,
-                           (s_ui.height - height) / 2,
-                           width,
-                           height,
-                           &lv_font_montserrat_48);
-    lv_label_set_text_static(mark, "RR");
-    lv_obj_set_style_text_align(mark, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_color(mark, COLOR_BOOT_BLUE, LV_PART_MAIN);
-    lv_obj_set_style_text_letter_space(mark, 3, LV_PART_MAIN);
-    set_obj_hidden(mark, true);
-    return mark;
+    lv_obj_t *image = lv_image_create(parent);
+    lv_image_set_src(image, source);
+    lv_obj_center(image);
+    set_obj_hidden(image, true);
+    return image;
 }
 
 static void boot_gauge_hud_create(void)
 {
-    lv_obj_t *overlay = boot_overlay_create(false);
-    const bool honda = s_ui.boot_animation_style ==
-                       (uint8_t)ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
-    const int32_t mark_w = honda ? (s_ui.width < 280 ? 132 : 160)
-                                 : (s_ui.width < 280 ? 96 : 112);
-    const int32_t mark_h = honda ? 92 : mark_w;
-    lv_obj_t *mark = honda ? boot_gauge_honda_badge_create(overlay, mark_w, mark_h)
-                            : boot_gauge_bmw_badge_create(overlay, mark_w);
-    if (!mark) {
+    lv_obj_t *overlay = boot_overlay_create(true);
+    lv_obj_set_style_bg_color(overlay, lv_color_black(), LV_PART_MAIN);
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+    if (s_ui.boot_animation_style == (uint8_t)ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE) {
+        s_ui.boot_brand_mark = boot_gauge_image_create(overlay, &boot_honda_image);
         return;
     }
-    s_ui.boot_brand_mark = mark;
-    if (!honda) {
-        s_ui.boot_rr_mark = boot_gauge_rr_mark_create(overlay);
-    }
-
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, mark);
-    lv_anim_set_values(&anim, 0, 3600);
-    lv_anim_set_duration(&anim, 900);
-    lv_anim_set_path_cb(&anim, lv_anim_path_linear);
-    lv_anim_set_exec_cb(&anim, boot_gauge_brand_spin_anim_cb);
-    lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_start(&anim);
+#endif
+    s_ui.boot_brand_mark = boot_gauge_image_create(overlay, &boot_bmw_image);
+    s_ui.boot_rr_mark = boot_gauge_image_create(overlay, &boot_rr_image);
 }
 
 esp_bms_speed_dashboard_style_t boot_gauge_dashboard_style(void)
@@ -519,11 +287,32 @@ static void boot_gauge_apply(uint8_t progress_percent)
                             intro ? LV_OPA_COVER : LV_OPA_TRANSP,
                             LV_PART_MAIN);
     boot_gauge_dashboard_set_visible(!intro);
+    set_obj_hidden(s_ui.boot_brand_mark, !brand_intro);
     set_obj_hidden(s_ui.boot_rr_mark, !rr_intro);
     if (brand_intro) {
-        boot_gauge_brand_set_hidden(false);
-    } else {
-        boot_gauge_brand_hide();
+        const uint32_t elapsed_ms = progress_percent * (ESP_BMS_BOOT_ANIMATION_DURATION_MS / 100U);
+        const uint32_t brand_end_percent = s_ui.boot_rr_mark ? BOOT_GAUGE_BMW_RR_PERCENT
+                                                             : BOOT_GAUGE_BRAND_INTRO_PERCENT;
+        const uint32_t fade_end = brand_end_percent * (ESP_BMS_BOOT_ANIMATION_DURATION_MS / 100U);
+        const uint32_t fade_length = s_ui.boot_rr_mark ? 120U : 200U;
+        const uint32_t fade_remaining = fade_end - elapsed_ms;
+        uint32_t opacity = LV_OPA_COVER / 4U + (elapsed_ms * LV_OPA_COVER) / 240U;
+        if (opacity > LV_OPA_COVER) {
+            opacity = LV_OPA_COVER;
+        }
+        if (fade_remaining < fade_length) {
+            opacity = (opacity * fade_remaining) / fade_length;
+        }
+        const uint32_t scale = (LV_SCALE_NONE * 82U) / 100U +
+                               (LV_SCALE_NONE * elapsed_ms) / 2000U;
+        lv_image_set_scale(s_ui.boot_brand_mark, LV_MIN(scale, LV_SCALE_NONE));
+        lv_obj_set_style_image_opa(s_ui.boot_brand_mark, (lv_opa_t)opacity, LV_PART_MAIN);
+    } else if (rr_intro) {
+        const uint32_t rr_elapsed_ms = (progress_percent - BOOT_GAUGE_BMW_RR_PERCENT) *
+                                       (ESP_BMS_BOOT_ANIMATION_DURATION_MS / 100U);
+        const uint32_t opacity = ((rr_elapsed_ms + 40U) * LV_OPA_COVER) / 100U;
+        lv_obj_set_style_image_opa(s_ui.boot_rr_mark,
+                                   (lv_opa_t)LV_MIN(opacity, LV_OPA_COVER), LV_PART_MAIN);
     }
 }
 

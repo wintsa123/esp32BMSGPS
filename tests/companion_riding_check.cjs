@@ -5,12 +5,10 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../android-cast/app/src/main/assets/companion-riding.html'), 'utf8');
 const script = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(match => match[1]).join('\n');
 
-function fixture({delayGeocode = false, routeError = false, loadError = false} = {}) {
-  const calls = {loads: 0, geocodes: 0, rides: 0, replies: [], policy: null};
+function fixture({delayGeocode = false, routeError = false, loadError = false, configError = false} = {}) {
+  const calls = {configs: 0, loads: 0, geocodes: 0, rides: 0, replies: [], policy: null};
   const location = (lng, lat) => ({getLng: () => lng, getLat: () => lat});
-  const config = {};
   const sdk = {
-    getConfig: () => config,
     Geocoder: class {
       getLocation(query, callback) {
         calls.geocodes++;
@@ -33,32 +31,39 @@ function fixture({delayGeocode = false, routeError = false, loadError = false} =
       }
     }
   };
-  const sandbox = {console, AMapLoader: {load(options) {
+  const publicKey = '0'.repeat(32);
+  const sandbox = {console, AbortSignal, location: {origin: 'https://example.test'}, async fetch(url) {
+    assert.equal(url, '/_AMapService/config');
+    calls.configs++;
+    return {ok: !configError || calls.configs > 1, json: async () => ({key: publicKey})};
+  }, AMapLoader: {load(options) {
     calls.loads++;
-    assert.equal(sandbox._AMapSecurityConfig.securityJsCode, 'security-test');
-    assert.equal(options.key, 'key-test');
+    assert.equal(sandbox._AMapSecurityConfig.serviceHost, 'https://example.test/_AMapService');
+    assert.equal(sandbox._AMapSecurityConfig.securityJsCode, undefined);
+    assert.equal(options.key, publicKey);
     assert.deepEqual(Array.from(options.plugins), ['AMap.Riding', 'AMap.Geocoder']);
     return loadError && calls.loads === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(sdk);
   }}, BmsRiding: {complete(id, payload) { calls.replies.push({id, ...JSON.parse(payload)}); }}};
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(script, sandbox);
-  return {calls, sandbox, config};
+  return {calls, sandbox};
 }
-const request = (id, changes = {}) => ({id, key: 'key-test', securityCode: 'security-test', origin: [116.39, 39.84], name: '北京南站', ...changes});
+const request = (id, changes = {}) => ({id, origin: [116.39, 39.84], name: '北京南站', ...changes});
 async function main() {
-  const {sandbox, calls, config} = fixture();
+  const {sandbox, calls} = fixture();
   await sandbox.planRiding(request('1'));
   assert.equal(calls.replies[0].status, '1');
   assert.equal(calls.geocodes, 1);
   assert.equal(calls.policy, 0);
-  assert.equal(config.appname, 'amap-jsapi-skill');
+  assert.equal(calls.configs, 1);
   const result = calls.replies[0];
   assert.equal(result.route.paths[0].duration, 120);
   assert.equal(result.route.paths[0].steps[1].instruction, '右转');
   assert.equal(result.route.paths[0].steps[0].polyline, '116.39,39.84;116.395,39.845');
   await sandbox.planRiding(request('2', {destination: result.destination}));
   assert.equal(calls.loads, 1);
+  assert.equal(calls.configs, 1);
   assert.equal(calls.geocodes, 1);
   assert.equal(calls.rides, 2);
   await sandbox.planRiding(request('3', {name: '116.400000,39.850000'}));
@@ -93,6 +98,12 @@ async function main() {
   assert.equal(retry.calls.replies[0].status, '0');
   await retry.sandbox.planRiding(request('retry'));
   assert.equal(retry.calls.replies[1].status, '1');
-  console.log('PASS: JSAPI riding, geocoding, cached destination, coordinate bounds, cancellation, stale replies, credential redaction, and loader retry');
+  const preset = fixture({configError: true});
+  await preset.sandbox.planRiding(request('config unavailable'));
+  assert.equal(preset.calls.loads, 0);
+  assert.equal(preset.calls.replies[0].status, '0');
+  await preset.sandbox.planRiding(request('config recovered'));
+  assert.equal(preset.calls.replies[1].status, '1');
+  console.log('PASS: default proxy config, JSAPI riding, geocoding, cached destination, coordinate bounds, cancellation, stale replies, credential redaction, and retries');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

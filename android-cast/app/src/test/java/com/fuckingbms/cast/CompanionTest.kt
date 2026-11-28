@@ -20,9 +20,9 @@ class CompanionTest {
             assertThrows(IllegalArgumentException::class.java) { CompanionMaps.parseRoute(json,"终点") }
         }
     }
-    @Test fun ridingWebViewOnlyLoadsHttpsAmapResources() {
-        for (url in listOf("https://webapi.amap.com/loader.js", "https://restapi.amap.com/v4/direction/bicycling")) assertTrue(CompanionRiding.trustedResource(url))
-        for (url in listOf("http://webapi.amap.com/maps", "https://webapi.amap.com.evil.test/x", "https://evilamap.com/x", "https://evil.test/?host=amap.com", "file:///etc/passwd", "https://user@webapi.amap.com/maps", "https://webapi.amap.com:8080/maps")) assertFalse(CompanionRiding.trustedResource(url))
+    @Test fun ridingWebViewOnlyLoadsHttpsAmapResourcesAndNavigationProxy() {
+        for (url in listOf("https://webapi.amap.com/loader.js", "https://restapi.amap.com/v4/direction/bicycling", "https://fuckbms.com/_AMapService/config", "https://fuckbms.com/_AMapService/v3/geocode/geo?output=json")) assertTrue(CompanionRiding.trustedResource(url))
+        for (url in listOf("http://webapi.amap.com/maps", "https://webapi.amap.com.evil.test/x", "https://evilamap.com/x", "https://evil.test/?host=amap.com", "file:///etc/passwd", "https://user@webapi.amap.com/maps", "https://webapi.amap.com:8080/maps", "https://fuckbms.com/", "https://sub.fuckbms.com/_AMapService/config", "https://fuckbms.com/_AMapService/../config", "https://fuckbms.com/_AMapService/%63onfig")) assertFalse(CompanionRiding.trustedResource(url))
     }
     @Test fun lyricsUsesFractionOffsetAndLastLine() {
         val lines=Lyrics.parse("[offset:-100]\n[00:00.1]第一句\n[00:01.23][00:02.000]重复\n[00:80]非法")

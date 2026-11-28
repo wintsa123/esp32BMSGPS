@@ -68,6 +68,7 @@ internal object CompanionMusic {
         } catch (_: SecurityException) {
             if (!hasAccess(context)) {
                 controller = null
+                replaceNotices(emptyArray())
                 return State().also { state = it }
             }
             emptyList()

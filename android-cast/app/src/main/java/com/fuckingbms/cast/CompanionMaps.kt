@@ -8,7 +8,6 @@ import android.net.NetworkCapabilities
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.io.File
 import kotlin.math.*
 
@@ -21,6 +20,7 @@ internal object CompanionMaps {
         }
         val connection = (internet?.openConnection(URL(url)) ?: URL(url).openConnection()) as HttpURLConnection
         connection.connectTimeout = 12000; connection.readTimeout = 12000
+        connection.instanceFollowRedirects = false
         return connection
     }
 
@@ -40,7 +40,6 @@ internal object CompanionMaps {
     private val pendingTiles=mutableSetOf<String>()
     private val failedTiles=mutableMapOf<String,Long>()
 
-    private fun encoded(value: String) = URLEncoder.encode(value, "UTF-8")
     private fun parsePoint(text: String): NavPoint {
         val pair = text.split(','); require(pair.size == 2) { "坐标格式错误" }
         val p = NavPoint(pair[1].toDouble(),pair[0].toDouble())
@@ -50,7 +49,7 @@ internal object CompanionMaps {
 
     fun parseRoute(json: JSONObject, name: String): NavRoute {
         check(json.optString("status") == "1") {
-            "骑行规划失败：${json.optString("info", "请检查 JS API Key 与安全密钥").replace(Regex("[a-fA-F0-9]{32}"),"[隐藏]").take(100)}"
+            "骑行规划失败：${json.optString("info", "请检查网络连接后重试").replace(Regex("[a-fA-F0-9]{32}"),"[隐藏]").take(100)}"
         }
         val path = json.getJSONObject("route").getJSONArray("paths").getJSONObject(0)
         val points = mutableListOf<NavPoint>(); val steps = mutableListOf<NavStep>()
@@ -77,8 +76,7 @@ internal object CompanionMaps {
         return (p.lon + 180) / 360 * size to (1 - ln(tan(rad) + 1 / cos(rad)) / PI) / 2 * size
     }
 
-    fun tile(context: Context, key: String, x: Int, y: Int, zoom: Int): Bitmap? {
-        if (key.isBlank()) return null
+    fun tile(context: Context, x: Int, y: Int, zoom: Int): Bitmap? {
         val count = 1 shl zoom
         if (y !in 0 until count) return null
         val tx = ((x % count) + count) % count
@@ -94,7 +92,7 @@ internal object CompanionMaps {
         val app=context.applicationContext
         tileWorkers.execute {
             val result=runCatching {
-                val bytes=fetch(app,"https://t${(tx+y) and 7}.tianditu.gov.cn/DataServer?T=vec_w&x=$tx&y=$y&l=$zoom&tk=${encoded(key)}",300000)
+                val bytes=fetch(app,"${CompanionRiding.ORIGIN}/_NavigationTiles/$zoom/$tx/$y.png",300000)
                 val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: error("瓦片解码失败")
                 val valid=bitmap.width == 256 && bitmap.height == 256
                 bitmap.recycle(); check(valid)

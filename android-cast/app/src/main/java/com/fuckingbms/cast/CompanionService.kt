@@ -32,6 +32,7 @@ class CompanionService : Service(), LocationListener {
     private var retryWifiAt = 0L
     private var width = 0; private var height = 0; private var musicHeight = 0
     private var sentMusic: CompanionMusic.State? = null
+    private val automaticMusic = CompanionAutoMusic()
     private var lastPing = 0L; private var lastReconnect = 0L
     private var lastInfo = 0L; private var displaySlot = -1; private var displayBootId = 0L
     private var lastFrame = 0L; private var lastRouteRequest = 0L
@@ -41,8 +42,8 @@ class CompanionService : Service(), LocationListener {
     @Volatile private var target: NavPoint? = null
     private var destinationName = ""
     @Volatile private var requestedPage = -1
-    private var routing = false
-    private var waitingForRouteFix = false
+    @Volatile private var routing = false
+    @Volatile private var waitingForRouteFix = false
     private var location: Location? = null
     private val prefs by lazy { getSharedPreferences("companion",MODE_PRIVATE) }
     private val locations by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
@@ -74,7 +75,6 @@ class CompanionService : Service(), LocationListener {
         when (intent?.action) {
             "STOP" -> { prefs.edit().putBoolean("enabled",false).apply(); stopSelf(); return START_NOT_STICKY }
             "NAV_STOP" -> stopNavigation()
-            "SHOW_MUSIC" -> requestedPage=0
             "NAV_START" -> startNavigation(intent.getStringExtra("destination").orEmpty())
         }
         return START_STICKY
@@ -107,17 +107,30 @@ class CompanionService : Service(), LocationListener {
     }
 
     private fun syncDisplay(host: String?, now: Long, epoch: Long) {
+        fun isCasting() = when (CastService.currentState) {
+            CastService.STATE_CONNECTING, CastService.STATE_RETRYING, CastService.STATE_STREAMING -> true
+            else -> false
+        }
+        val media = CompanionMusic.state.copy(positionMs = 0)
+        automaticMusic.observe(media)
+        val casting = isCasting()
+        if (casting) lastInfo = 0
         if (host != wifiHost) {
             wifiHost = host
             wifiTransport = host?.let(DeviceApi::httpTransport)
             retryWifiAt = 0L
         }
-        val candidate = if (ble.connected) ble else wifiTransport?.takeIf { now >= retryWifiAt }
+        val candidate = when {
+            casting -> null
+            ble.connected -> ble
+            else -> wifiTransport?.takeIf { now >= retryWifiAt }
+        }
         val transport = candidate?.takeIf {
             try {
                 val refresh = refreshDevice.getAndSet(false)
                 if (it !== verifiedTransport || refresh) {
                     verifiedTransport = null
+                    automaticMusic.reset()
                     sentMusic = null; lastInfo = 0; lastPing = 0; lastFrame = 0
                 }
                 if (lastInfo == 0L || now-lastInfo >= 1200) pollDevice(it)
@@ -128,21 +141,31 @@ class CompanionService : Service(), LocationListener {
                 false
             }
         }
+        fun cancelled() = !running || isCasting() || generation.get() != epoch || when (transport) {
+            null -> true
+            ble -> !ble.connected
+            else -> rememberedWifiHost(this@CompanionService) != host
+        }
+        fun musicCanTakePage() = !cancelled() && requestedPage < 0 && navigator == null && !routing && !waitingForRouteFix
         try {
-            if (transport != null && clearNavigation.compareAndSet(true,false)) {
+            if (transport != null && !cancelled() && clearNavigation.compareAndSet(true,false)) {
                 try { transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",1)) }
                 catch (error: Exception) { clearNavigation.set(true); throw error }
             }
             val page = requestedPage
-            if (transport != null && page >= 0) {
+            if (transport != null && page >= 0 && !cancelled()) {
                 transport.request("POST","/api/companion",JSONObject().put("op","select").put("slot",page))
                 if (requestedPage == page) requestedPage = -1
                 pollDevice(transport)
             }
-            fun cancelled() = !running || generation.get() != epoch || when (transport) {
-                null -> true
-                ble -> !ble.connected
-                else -> rememberedWifiHost(this@CompanionService) != host
+            if (transport != null && musicCanTakePage() && automaticMusic.shouldSelect(media, displaySlot)) {
+                // 用最新页面状态确认，避免依据上次轮询抢占用户刚切换的导航页。
+                if (lastInfo < now) pollDevice(transport)
+                if (musicCanTakePage() && automaticMusic.shouldSelect(CompanionMusic.state, displaySlot)) {
+                    transport.request("POST","/api/companion",JSONObject().put("op","select").put("slot",0))
+                    automaticMusic.selected()
+                    pollDevice(transport)
+                }
             }
             fun pollDuringFrame() {
                 if (transport != null && SystemClock.elapsedRealtime()-lastInfo >= 1200) pollDevice(transport)
@@ -162,10 +185,10 @@ class CompanionService : Service(), LocationListener {
             }
             val nav = navigator; val position = progress
             if (nav != null && position != null && ((transport != null && displaySlot == 1) || previewVisible) && now-lastFrame >= 2500 && running && generation.get() == epoch) {
-                CompanionNavigationFrame.render(this@CompanionService,if (width > 0) width else 320,if (height > 0) height else 480,nav,position,prefs.getString("tdt_key",BuildConfig.DEFAULT_TIANDITU_KEY).orEmpty()).let { image ->
+                CompanionNavigationFrame.render(this@CompanionService,if (width > 0) width else 320,if (height > 0) height else 480,nav,position).let { image ->
                     try {
                         if (previewVisible) preview=image.copy(Bitmap.Config.ARGB_8888,false)
-                        if (transport != null && displaySlot == 1) CompanionFrame.send(transport,1,image,{ cancelled() || displaySlot != 1 },::pollDuringFrame)
+                        if (transport != null && displaySlot == 1 && !cancelled()) CompanionFrame.send(transport,1,image,{ cancelled() || displaySlot != 1 },::pollDuringFrame)
                     } finally { image.recycle() }
                 }
                 lastFrame=now
@@ -175,10 +198,12 @@ class CompanionService : Service(), LocationListener {
                 lastPing=now
             }
             linkStatus = when (transport) {
-                null -> if (navigator != null) "手机导航中 · 等待设备连接" else "等待设备连接"
+                null -> if (casting) "投屏中 · 暂停仪表同步" else if (navigator != null) "手机导航中 · 等待设备连接" else "等待设备连接"
                 ble -> "蓝牙已连接 · 自动同步"
                 else -> "Wi-Fi 已连接 · 自动同步"
             }
+        } catch (_: CompanionFrame.Cancelled) {
+            sentMusic = null
         } catch (error: Exception) {
             if (transport != null) disconnectDisplay(transport,error)
             else android.util.Log.d("CompanionSync", "Navigation preview failed: ${error.message}")
@@ -215,6 +240,7 @@ class CompanionService : Service(), LocationListener {
         }
         val slot=info.optInt("page",-1)
         val frameHeight=info.getInt("music_height").coerceIn(1,h)
+        if (bootId != displayBootId) automaticMusic.reset()
         if (slot != displaySlot || w != width || h != height || frameHeight != musicHeight || bootId != displayBootId) {
             sentMusic=null; lastFrame=0
         }
@@ -255,9 +281,7 @@ class CompanionService : Service(), LocationListener {
         prefs.edit().putString("budget_day",day).putInt("route_calls",calls+1).apply()
         lastRouteRequest=now; routing=true; navigationStatus=if (automatic) "偏航确认，正在重算" else "正在获取路线（仅本次请求）"
         val epoch = generation.get(); val name = destinationName
-        riding.request(prefs.getString("amap_js_key",BuildConfig.DEFAULT_AMAP_JS_KEY).orEmpty(),
-            prefs.getString("amap_security_js_code",BuildConfig.DEFAULT_AMAP_SECURITY_JS_CODE).orEmpty(),
-            NavPoint(gps.latitude,gps.longitude),target,name) { result ->
+        riding.request(NavPoint(gps.latitude,gps.longitude),target,name) { result ->
                 routing=false
                 if (!running || epoch != generation.get()) return@request
                 result.onSuccess { (destination,route) ->
@@ -294,6 +318,7 @@ class CompanionService : Service(), LocationListener {
 
     private fun stopNavigation() {
         generation.incrementAndGet(); clearNavigation.set(true); navigator=null; progress=null; preview=null; target=null; destinationName=""; waitingForRouteFix=false
+        requestedPage = -1
         riding.cancel(); routing=false
         locations.removeUpdates(this); navigationStatus="导航未开始"; foreground(false)
     }

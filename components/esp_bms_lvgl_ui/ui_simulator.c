@@ -119,6 +119,18 @@ static bool simulator_native_bms_landscape_smoke(void)
            simulator_tree_has_label(s_ui.battery_page, s_ui.bms_cycle_capacity_buf);
 }
 
+static bool simulator_boot_image_matches(const lv_obj_t *obj, uint32_t width, uint32_t height)
+{
+    if (!obj || !lv_obj_check_type(obj, &lv_image_class)) {
+        return false;
+    }
+    const lv_image_dsc_t *image = lv_image_get_src(obj);
+    return image && image->header.magic == LV_IMAGE_HEADER_MAGIC &&
+           image->header.cf == LV_COLOR_FORMAT_RGB565 && image->header.w == width &&
+           image->header.h == height && image->header.stride == width * sizeof(uint16_t) &&
+           image->data && image->data_size == image->header.stride * height;
+}
+
 bool esp_bms_lvgl_ui_simulator_boot_gauge_matches(
     esp_bms_boot_animation_style_t animation_style,
     uint8_t progress_percent)
@@ -150,12 +162,14 @@ bool esp_bms_lvgl_ui_simulator_boot_gauge_matches(
                                              (!s_ui.fireblade_page ||
                                               lv_obj_has_flag(s_ui.fireblade_page,
                                                               LV_OBJ_FLAG_HIDDEN));
-    const bool brand_matches = s_ui.boot_brand_mark &&
+    const bool brand_matches =
+        simulator_boot_image_matches(s_ui.boot_brand_mark, fireblade ? 164U : 118U,
+                                     fireblade ? 124U : 116U) &&
                                (brand_intro
                                     ? !lv_obj_has_flag(s_ui.boot_brand_mark, LV_OBJ_FLAG_HIDDEN)
                                     : lv_obj_has_flag(s_ui.boot_brand_mark, LV_OBJ_FLAG_HIDDEN));
     const bool rr_matches = animation_style == ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR
-                                ? s_ui.boot_rr_mark &&
+                                ? simulator_boot_image_matches(s_ui.boot_rr_mark, 112U, 57U) &&
                                       (rr_intro
                                            ? !lv_obj_has_flag(s_ui.boot_rr_mark,
                                                               LV_OBJ_FLAG_HIDDEN)
@@ -186,7 +200,8 @@ static bool simulator_page_transition_smoke(void)
 {
     if (!s_ui.pages || !s_ui.page_transition_battery || !s_ui.page_transition_gps ||
         !s_ui.page_transition_battery_card || !s_ui.page_transition_gps_card ||
-        !s_ui.battery_page || !s_ui.gps_page) {
+        !s_ui.page_transition_navigation || !s_ui.page_transition_navigation_card ||
+        !s_ui.battery_page || !s_ui.gps_page || !s_ui.navigation_page) {
         return false;
     }
 
@@ -196,6 +211,7 @@ static bool simulator_page_transition_smoke(void)
     const int32_t last_x = page_last_scroll_x();
     const int32_t cast_x = s_ui.width * (s_ui.speed_page_renderable ? 2 : 1);
     const int32_t music_x = cast_x + (s_ui.cast_page ? s_ui.width : 0);
+    const int32_t navigation_x = music_x + (s_ui.music_page ? s_ui.width : 0);
     const char *music_transition_title =
 #if MEDIA_HID_PAGE_ENABLED
         "HID";
@@ -222,6 +238,10 @@ static bool simulator_page_transition_smoke(void)
          lv_obj_get_x(s_ui.page_transition_cast) == cast_x) &&
         (!s_ui.page_transition_music ||
          lv_obj_get_x(s_ui.page_transition_music) == music_x) &&
+        lv_obj_get_x(s_ui.page_transition_navigation) == navigation_x &&
+        lv_obj_has_flag(s_ui.navigation_page, LV_OBJ_FLAG_HIDDEN) &&
+        !lv_obj_has_flag(s_ui.page_transition_navigation, LV_OBJ_FLAG_HIDDEN) &&
+        simulator_tree_has_label(s_ui.page_transition_navigation, "NAV") &&
         simulator_tree_has_label(s_ui.page_transition_battery, "BMS") &&
         simulator_tree_has_label(s_ui.page_transition_gps, "仪表") &&
         (!s_ui.page_transition_cast ||
@@ -251,6 +271,9 @@ static bool simulator_page_transition_smoke(void)
                           !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_GPS) &&
                           !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_CAST) &&
                           !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_MUSIC) &&
+                          !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_NAVIGATION) &&
+                          !lv_obj_has_flag(s_ui.navigation_page, LV_OBJ_FLAG_HIDDEN) &&
+                          lv_obj_has_flag(s_ui.page_transition_navigation, LV_OBJ_FLAG_HIDDEN) &&
                           !lv_obj_has_flag(s_ui.battery_page, LV_OBJ_FLAG_HIDDEN) &&
                           !lv_obj_has_flag(s_ui.gps_page, LV_OBJ_FLAG_HIDDEN) &&
                           (!s_ui.cast_page ||
@@ -271,6 +294,103 @@ static bool simulator_page_transition_smoke(void)
     return transition_pages && scroll_bounds_preserved && compact && expanding && restored;
 }
 
+static bool simulator_navigation_page_smoke(void)
+{
+    const int32_t last_x = page_last_scroll_x();
+    const esp_bms_lvgl_page_t previous_page = page_from_scroll_x(last_x - s_ui.width);
+    move_to_page(previous_page, false);
+    if (esp_bms_lvgl_ui_handle_native_gesture(ESP_BMS_LVGL_NATIVE_GESTURE_SWIPE_RIGHT) != ESP_OK ||
+        s_ui.page != ESP_BMS_LVGL_PAGE_NAVIGATION ||
+        esp_bms_lvgl_ui_companion_page() != 1 ||
+        !simulator_tree_has_label(s_ui.navigation_page, "等待同步路线") ||
+        esp_bms_lvgl_ui_handle_native_gesture(ESP_BMS_LVGL_NATIVE_GESTURE_SWIPE_LEFT) != ESP_OK ||
+        s_ui.page != previous_page) {
+        return false;
+    }
+
+    move_to_page(ESP_BMS_LVGL_PAGE_GPS, false);
+    if (esp_bms_lvgl_ui_companion_page() != -1 ||
+        esp_bms_lvgl_ui_companion(1, "select", 0, 0, 0, 0, NULL, 0) != ESP_OK ||
+        s_ui.page != ESP_BMS_LVGL_PAGE_NAVIGATION ||
+        esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_NAVIGATION, false) != ESP_OK ||
+        esp_bms_lvgl_ui_stable_data_source() != ESP_BMS_LVGL_DATA_SOURCE_NONE) {
+        return false;
+    }
+
+    const uint8_t frame[] = { 0x1b }; /* 同色的两个像素模拟手机画面。 */
+    if (esp_bms_lvgl_ui_companion(1, "begin", 1, 2, 1, 0, NULL, 0) != ESP_OK ||
+        esp_bms_lvgl_ui_companion(1, "chunk", 1, 0, 0, 0, frame, sizeof(frame)) != ESP_OK ||
+        esp_bms_lvgl_ui_companion(1, "commit", 1, 0, 0, 0, NULL, 0) != ESP_OK ||
+        !lv_obj_check_type(lv_obj_get_child(s_ui.navigation_page, -1), &lv_image_class)) {
+        return false;
+    }
+    if (esp_bms_lvgl_ui_companion(1, "clear", 0, 0, 0, 0, NULL, 0) != ESP_OK ||
+        lv_obj_check_type(lv_obj_get_child(s_ui.navigation_page, -1), &lv_image_class) ||
+        !simulator_tree_has_label(s_ui.navigation_page, "等待同步路线")) {
+        return false;
+    }
+
+    move_to_page(ESP_BMS_LVGL_PAGE_MUSIC, false);
+    return esp_bms_lvgl_ui_companion_page() == 0 &&
+           !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_NAVIGATION);
+}
+
+bool esp_bms_lvgl_ui_simulator_music_smoke(void)
+{
+    const uint8_t pixels[] = { 0x1b }; // 两个同色像素，验证旧 RLE 格式和新状态共用同一帧。
+    const char *toggle_icon = LV_SYMBOL_PLAY LV_SYMBOL_PAUSE;
+    const bool saved_hid = s_ui.last_snapshot.ble_media_hid_connected;
+    const bool saved_suspended = s_ui.last_snapshot.ble_media_hid_suspended;
+    s_ui.last_snapshot.ble_media_hid_connected = false;
+    s_ui.last_snapshot.ble_media_hid_suspended = true;
+    show_dashboard_view();
+    move_to_page(ESP_BMS_LVGL_PAGE_MUSIC, false);
+    lv_obj_t *button = s_ui.music_controls[1];
+    lv_obj_t *icon = s_ui.music_control_icons[1];
+    uint32_t id = 0, action = 0;
+    bool ok = button && icon &&
+        esp_bms_lvgl_ui_companion(0, "begin", 1, 2, 1, 0, NULL, 0) == ESP_OK &&
+        esp_bms_lvgl_ui_companion(0, "chunk", 1, 0, 0, 0, pixels, sizeof(pixels)) == ESP_OK &&
+        esp_bms_lvgl_ui_companion(0, "commit", 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+        lv_obj_check_type(lv_obj_get_child(s_ui.music_page, -1), &lv_image_class) &&
+        strcmp(lv_label_get_text(icon), toggle_icon) == 0 &&
+        strcmp(lv_label_get_text(s_ui.music_status), ui_t("已连接", "Connected")) == 0 &&
+        !lv_obj_has_state(button, LV_STATE_DISABLED) &&
+        esp_bms_lvgl_ui_companion(0, "begin", 2, 2, 1, 0, NULL, 0) == ESP_OK &&
+        esp_bms_lvgl_ui_companion_commit_music(2, true) == ESP_ERR_INVALID_ARG &&
+        strcmp(lv_label_get_text(icon), toggle_icon) == 0 &&
+        esp_bms_lvgl_ui_companion(0, "chunk", 2, 0, 0, 0, pixels, sizeof(pixels)) == ESP_OK &&
+        esp_bms_lvgl_ui_companion_commit_music(2, true) == ESP_OK &&
+        strcmp(lv_label_get_text(icon), LV_SYMBOL_PAUSE) == 0;
+    if (ok) {
+        lv_obj_send_event(button, LV_EVENT_CLICKED, NULL);
+        esp_bms_lvgl_ui_companion_action(&id, &action);
+        ok = id != 0 && action == 2 &&
+            esp_bms_lvgl_ui_companion(0, "ack", id, 0, 0, 0, NULL, 0) == ESP_OK &&
+            strcmp(lv_label_get_text(icon), LV_SYMBOL_PAUSE) == 0 &&
+            esp_bms_lvgl_ui_companion(0, "begin", 3, 2, 1, 0, NULL, 0) == ESP_OK &&
+            esp_bms_lvgl_ui_companion(0, "chunk", 3, 0, 0, 0, pixels, sizeof(pixels)) == ESP_OK &&
+            esp_bms_lvgl_ui_companion_commit_music(3, false) == ESP_OK &&
+            strcmp(lv_label_get_text(icon), LV_SYMBOL_PLAY) == 0;
+    }
+    if (ok) {
+        s_ui.last_snapshot.ble_media_hid_connected = true;
+        s_ui.last_snapshot.ble_media_hid_suspended = false;
+        lv_obj_send_event(button, LV_EVENT_CLICKED, NULL);
+        esp_bms_lvgl_action_t hid_action;
+        ok = esp_bms_lvgl_ui_take_action(&hid_action) == ESP_OK &&
+            hid_action == ESP_BMS_LVGL_ACTION_MEDIA_PLAY_PAUSE &&
+            strcmp(lv_label_get_text(icon), LV_SYMBOL_PLAY) == 0;
+        esp_bms_lvgl_ui_companion_action(&id, &action);
+        ok = ok && id == 0;
+    }
+    const bool cleared = esp_bms_lvgl_ui_companion(0, "clear", 0, 0, 0, 0, NULL, 0) == ESP_OK;
+    s_ui.last_snapshot.ble_media_hid_connected = saved_hid;
+    s_ui.last_snapshot.ble_media_hid_suspended = saved_suspended;
+    set_music_page(&s_ui.last_snapshot);
+    return ok && cleared && strcmp(lv_label_get_text(icon), toggle_icon) == 0;
+}
+
 bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void)
 {
     if (!UI_FLAG(INITIALIZED) || !s_native_gestures_supported ||
@@ -279,7 +399,7 @@ bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void)
     }
 
     show_dashboard_view();
-    if (!simulator_page_transition_smoke()) {
+    if (!simulator_page_transition_smoke() || !simulator_navigation_page_smoke()) {
         return false;
     }
     move_to_page(ESP_BMS_LVGL_PAGE_BATTERY, false);

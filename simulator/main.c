@@ -940,6 +940,10 @@ static bool run_headless_feature_matrix(host_app_t *app)
 {
     const bool speed_source_ok = speed_source_matrix_passes();
     const bool capability_ok = run_capability_matrix(app);
+    if (!esp_bms_lvgl_ui_simulator_music_smoke()) {
+        fputs("companion music smoke failed\n", stderr);
+        return false;
+    }
     const bool native_gesture_ok = esp_bms_lvgl_ui_simulator_native_gesture_smoke();
     const bool settings_scroll_ok = esp_bms_lvgl_ui_simulator_settings_scroll_smoke();
     if (!speed_source_ok || !capability_ok || !native_gesture_ok || !settings_scroll_ok) {

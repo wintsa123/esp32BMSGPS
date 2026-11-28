@@ -54,7 +54,8 @@ class DashboardActivity : Activity() {
     private var projectionRequestOpen = false
     private var connectionSettingsOpen = false
     private var connectionSettingsPaused = false
-    private var pendingCast: Pair<String, CastInfo>? = null
+    private data class PendingCast(val host: String, val info: CastInfo, val options: CastOptions)
+    private var pendingCast: PendingCast? = null
     private var projectionInsets = CaptureInsets.ZERO
     private val castReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -181,20 +182,29 @@ class DashboardActivity : Activity() {
         }
     }
 
-    private fun requestCast(value: String) {
+    private fun fetchCastInfo(host: String): CastInfo {
+        val network = wifiNetwork() ?: error("投屏需要先连接面板 Wi-Fi")
+        val connection = (network.openConnection(URL("http://$host/api/cast/info")) as HttpURLConnection).apply {
+            connectTimeout = 4_000
+            readTimeout = 4_000
+            instanceFollowRedirects = false
+        }
+        return try {
+            check(connection.responseCode == 200) { "面板未启用投屏，或当前 Wi-Fi 不是面板热点" }
+            connection.inputStream.bufferedReader().use { CastInfo.parse(it.readText()) }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun requestCast(value: String, options: CastOptions = CastOptions()) {
         if (projectionRequestOpen || pendingCast != null || CastService.currentState in listOf(CastService.STATE_CONNECTING, CastService.STATE_RETRYING, CastService.STATE_STREAMING)) return
         val attempt = ++castAttempt
         reportCast("starting")
         thread {
             val result = runCatching {
                 val host = DashboardPolicy.localHost(value)
-                val network = wifiNetwork() ?: error("投屏需要先连接面板 Wi-Fi")
-                val connection = (network.openConnection(URL("http://$host/api/cast/info")) as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 4000 }
-                val info = try {
-                    check(connection.responseCode == 200) { "面板未启用投屏，或当前 Wi-Fi 不是面板热点" }
-                    connection.inputStream.bufferedReader().use { CastInfo.parse(it.readText()) }
-                } finally { connection.disconnect() }
-                host to info
+                PendingCast(host, fetchCastInfo(host), options)
             }
             runOnUiThread {
                 if (isDestroyed || attempt != castAttempt) return@runOnUiThread
@@ -301,6 +311,22 @@ class DashboardActivity : Activity() {
             }
         }
 
+        @JavascriptInterface fun exportDiagnosticLogs(contextJson: String, language: String) {
+            val chinese = language != "en"
+            val panel = if (contextJson.length <= 1024) {
+                runCatching { JSONObject(contextJson) }.getOrDefault(JSONObject())
+            } else JSONObject()
+            runCatching { DiagnosticLogs.create(this@DashboardActivity, panel) }
+                .also { report ->
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        val shared = report.mapCatching { DiagnosticLogs.share(this@DashboardActivity, it, chinese) }
+                        if (shared.isFailure) Toast.makeText(this@DashboardActivity,
+                            if (chinese) "诊断日志导出失败" else "Could not export diagnostics", Toast.LENGTH_SHORT).show()
+                    }
+                }
+        }
+
         @JavascriptInterface fun getAppInfo(): String = runCatching {
             val info = packageManager.getPackageInfo(packageName, 0)
             JSONObject().put("versionName", info.versionName.orEmpty())
@@ -316,6 +342,21 @@ class DashboardActivity : Activity() {
         }
         @JavascriptInterface fun getCastState(): String = castStatus
         @JavascriptInterface fun startCast(host: String) = runOnUiThread { requestCast(host) }
+        @JavascriptInterface fun startCastConfigured(host: String, settingsJson: String) = runOnUiThread {
+            requestCast(host, CastOptions.parse(settingsJson))
+        }
+        @JavascriptInterface fun getCastCapabilities(host: String, requestId: String) {
+            if (requestId.length !in 1..64) return
+            thread {
+                val reply = JSONObject().put("id", requestId)
+                runCatching { fetchCastInfo(DashboardPolicy.localHost(host)).bridgeCapabilities() }
+                    .onSuccess { reply.put("info", JSONObject(it)) }
+                    .onFailure { reply.put("info", JSONObject.NULL) }
+                runOnUiThread {
+                    if (!isDestroyed) web.evaluateJavascript("window.dispatchEvent(new CustomEvent('bms-cast-capabilities', {detail:$reply}))", null)
+                }
+            }
+        }
         @JavascriptInterface fun stopCast() = runOnUiThread {
             castAttempt++
             pendingCast = null
@@ -391,6 +432,9 @@ class DashboardActivity : Activity() {
     override fun onResume() {
         super.onResume()
         CompanionService.startWhenAllowed(this)
+        if (intent?.data == null && !connectionSettingsOpen && !projectionRequestOpen) {
+            CompanionPermissionGuide.maybeShow(this)
+        }
         if (connectionSettingsOpen && connectionSettingsPaused) {
             connectionSettingsOpen = false
             connectionSettingsPaused = false
@@ -421,7 +465,7 @@ class DashboardActivity : Activity() {
                 val network = wifiNetwork() ?: error("投屏需要先连接面板 Wi-Fi")
                 check((getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).bindProcessToNetwork(network)) { "无法使用面板 Wi-Fi" }
                 reportCast(CastService.STATE_CONNECTING)
-                startForegroundService(CastService.intent(this, result, data, target.first, target.second, projectionInsets))
+                startForegroundService(CastService.intent(this, result, data, target.host, target.info, projectionInsets, target.options))
             }.onFailure { reportCast(CastService.STATE_FAILED, it.message) }
         }
         if (code == 71) {

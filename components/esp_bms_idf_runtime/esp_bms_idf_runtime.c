@@ -132,6 +132,8 @@ static const char *TAG = "bms_idf_runtime";
 #define HTTP_BMS_CANDIDATES_JSON_MAX_LEN 2560U
 #define HTTP_MANIFEST_JSON_MAX_LEN 6144U
 #define CAST_HEARTBEAT_TIMEOUT_MS 5000U
+#define CAST_PIPELINE_FRAMES 4U
+#define CAST_PIPELINE_FPS 35U
 #define CAST_METRICS_LOG_WINDOW_US INT64_C(5000000)
 #define CAST_TOUCH_TASK_STACK 3072U
 #define CAST_TOUCH_TASK_PRIORITY 3U
@@ -144,7 +146,6 @@ static const char *TAG = "bms_idf_runtime";
 #define BLE_MEDIA_HID_WORKER_PRIORITY 4U
 #define BLE_MEDIA_HID_REPORT_RELEASE_DELAY_MS 30U
 #define BLE_HOST_MIN_INTERNAL_FREE_BYTES (40U * 1024U)
-#define BLE_HOST_SETUP_RELEASE_THRESHOLD_BYTES (48U * 1024U)
 #define BLE_API_REQUEST_MAX_LEN 512U
 #define BLE_API_RESPONSE_MAX_LEN 8192U
 #define BLE_API_QUEUE_LEN 1U
@@ -3962,7 +3963,7 @@ static bool runtime_status_json(esp_bms_idf_runtime_t *runtime, char *json, size
                                  controller_temp,
                                  motor_temp,
                                  runtime_wifi_config_text(runtime->snapshot.wifi),
-                                 RUNTIME_SNAPSHOT_FLAG(runtime, SETUP_AP_ENABLED) ? "true" : "false",
+                                 RUNTIME_FLAG(runtime, SETUP_AP_STARTED) ? "true" : "false",
                                  capacity_estimate,
                                  capacity_state);
     return written >= 0 && (size_t)written < json_len;
@@ -4193,7 +4194,7 @@ static bool runtime_config_json(esp_bms_idf_runtime_t *runtime, char *json, size
                                  RUNTIME_FLAG(runtime, LANGUAGE_ZH) ? "zh" : "en",
                                  runtime->setup_ap_ssid,
                                  runtime->setup_ap_password[0] == '\0' ? "false" : "true",
-                                 RUNTIME_SNAPSHOT_FLAG(runtime, SETUP_AP_ENABLED) ? "enabled" : "disabled",
+                                 RUNTIME_FLAG(runtime, SETUP_AP_STARTED) ? "enabled" : "disabled",
                                  bms_mac,
                                  controller_mac,
                                  runtime_bms_type_config_text((esp_bms_idf_bms_type_t)runtime->bms_type),
@@ -4307,9 +4308,20 @@ static esp_err_t runtime_http_settings_manifest_handler(httpd_req_t *req,
 {
     /* HTTPD serializes this handler; static storage avoids consuming its small task stack. */
     static char json[HTTP_MANIFEST_JSON_MAX_LEN];
-    return runtime_settings_manifest_json(runtime, json, sizeof(json))
-               ? runtime_http_send_json(req, json)
-               : runtime_http_send_text(req, "500 Internal Server Error", "manifest too large");
+    if (!runtime_settings_manifest_json(runtime, json, sizeof(json))) {
+        return runtime_http_send_text(req, "500 Internal Server Error", "manifest too large");
+    }
+    ESP_RETURN_ON_ERROR(runtime_http_set_common_headers(req), TAG, "set HTTP headers failed");
+    ESP_RETURN_ON_ERROR(httpd_resp_set_type(req, "application/json"), TAG, "set HTTP type failed");
+    // 大响应分段发送，避免热点在低内部堆时一次申请多个发送缓冲区。
+    const size_t json_len = strlen(json);
+    const size_t chunk_max = 1024U;
+    for (size_t offset = 0; offset < json_len; offset += chunk_max) {
+        const size_t remaining = json_len - offset;
+        const size_t chunk_len = remaining < chunk_max ? remaining : chunk_max;
+        ESP_RETURN_ON_ERROR(httpd_resp_send_chunk(req, json + offset, chunk_len), TAG, "send manifest chunk failed");
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
 }
 
 static esp_err_t runtime_http_read_body(httpd_req_t *req, char *body, size_t body_len)
@@ -5000,24 +5012,43 @@ static esp_err_t runtime_http_cast_info_handler(httpd_req_t *req, esp_bms_idf_ru
         return runtime_http_send_text(req, "500 Internal Server Error", "cast resolution unavailable");
     }
 
-    char json[320] = { 0 };
+    char pipeline[64] = { 0 };
+    char portrait_pipeline[80] = { 0 };
+    char landscape_pipeline[80] = { 0 };
+    const esp_bms_lvgl_bridge_config_t panel = ESP_BMS_PROFILE_LVGL_CONFIG;
+    if (panel.display_bus == ESP_BMS_LVGL_DISPLAY_BUS_I80 &&
+        panel.panel_driver == ESP_BMS_LVGL_PANEL_ST7796 &&
+        (portrait_width % 2U) == 0U && (portrait_height % 2U) == 0U) {
+        snprintf(pipeline, sizeof(pipeline),
+                 ",\"pipeline_frames\":%u,\"pipeline_fps\":%u", CAST_PIPELINE_FRAMES, CAST_PIPELINE_FPS);
+        snprintf(portrait_pipeline, sizeof(portrait_pipeline),
+                 ",\"pipeline_frame_width\":%u,\"pipeline_frame_height\":%u",
+                 portrait_width / 2U, portrait_height / 2U);
+        snprintf(landscape_pipeline, sizeof(landscape_pipeline),
+                 ",\"pipeline_frame_width\":%u,\"pipeline_frame_height\":%u",
+                 landscape_width / 2U, landscape_height / 2U);
+    }
+    char json[512] = { 0 };
     const int written = snprintf(json,
                                  sizeof(json),
                                  "{\"protocol_version\":%u,\"physical_width\":%u,"
                                  "\"physical_height\":%u,\"codec\":\"jpeg\",\"jpeg_quality\":80,"
-                                 "\"target_fps\":20,\"max_frame_bytes\":%u,\"orientations\":["
-                                 "{\"rotation\":%u,\"width\":%u,\"height\":%u},"
-                                 "{\"rotation\":%u,\"width\":%u,\"height\":%u}],\"active\":%s}",
+                                 "\"target_fps\":20,\"max_frame_bytes\":%u%s,\"orientations\":["
+                                 "{\"rotation\":%u,\"width\":%u,\"height\":%u%s},"
+                                 "{\"rotation\":%u,\"width\":%u,\"height\":%u%s}],\"active\":%s}",
                                  ESP_BMS_CAST_PROTOCOL_VERSION,
                                  portrait_width,
                                  portrait_height,
                                  ESP_BMS_CAST_MAX_FRAME_BYTES,
+                                 pipeline,
                                  ESP_BMS_DISPLAY_ROTATION_PORTRAIT,
                                  portrait_width,
                                  portrait_height,
+                                 portrait_pipeline,
                                  ESP_BMS_DISPLAY_ROTATION_LANDSCAPE,
                                  landscape_width,
                                  landscape_height,
+                                 landscape_pipeline,
                                  __atomic_load_n(&runtime->cast_active, __ATOMIC_RELAXED) ? "true" : "false");
     if (written < 0 || (size_t)written >= sizeof(json)) {
         return runtime_http_send_text(req, "500 Internal Server Error", "cast info format error");
@@ -5032,7 +5063,8 @@ esp_err_t esp_bms_idf_runtime_http_cast_accept(httpd_req_t *req)
         return ESP_FAIL;
     }
     if (__atomic_load_n(&runtime->cast_active, __ATOMIC_RELAXED) ||
-        __atomic_load_n(&runtime->cast_display_active, __ATOMIC_RELAXED)) {
+        __atomic_load_n(&runtime->cast_display_active, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&runtime->cast_frames_pending, __ATOMIC_ACQUIRE) != 0U) {
         httpd_resp_set_status(req, "409 Conflict");
         (void)httpd_resp_send(req, NULL, 0);
         return ESP_ERR_INVALID_STATE;
@@ -5069,14 +5101,6 @@ esp_err_t esp_bms_idf_runtime_http_cast_connected(httpd_req_t *req)
     runtime->cast_height = 0U;
     runtime->cast_sequence = 0U;
     __atomic_store_n(&runtime->cast_heartbeat_elapsed_ms, 0U, __ATOMIC_RELAXED);
-    if (!runtime->cast_receive_buffer) {
-        runtime->cast_receive_buffer = heap_caps_malloc(ESP_BMS_CAST_MESSAGE_MAX_BYTES,
-                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!runtime->cast_receive_buffer) {
-            esp_bms_idf_runtime_stop_cast(runtime, "receive buffer allocation failed");
-            return ESP_ERR_NO_MEM;
-        }
-    }
     runtime->cast_metric_frames = 0U;
     runtime->cast_metric_bytes = 0U;
     runtime->cast_metric_decode_us = 0U;
@@ -5235,8 +5259,9 @@ static void runtime_cast_touch_stop(esp_bms_idf_runtime_t *runtime)
     }
 }
 
-static esp_err_t runtime_cast_send_ack(httpd_req_t *req,
-                                       esp_bms_idf_runtime_t *runtime,
+static esp_err_t runtime_cast_send_ack(esp_bms_idf_runtime_t *runtime,
+                                       httpd_handle_t httpd,
+                                       int socket_fd,
                                        uint32_t sequence)
 {
     uint8_t ack[ESP_BMS_CAST_ACK_BYTES] = { 0 };
@@ -5254,7 +5279,11 @@ static esp_err_t runtime_cast_send_ack(httpd_req_t *req,
                        pdMS_TO_TICKS(CAST_TX_LOCK_TIMEOUT_MS)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    const esp_err_t ret = httpd_ws_send_frame(req, &frame);
+    esp_err_t ret = ESP_ERR_INVALID_STATE;
+    if (__atomic_load_n(&runtime->cast_active, __ATOMIC_ACQUIRE) &&
+        httpd_ws_get_fd_info(httpd, socket_fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+        ret = httpd_ws_send_frame_async(httpd, socket_fd, &frame);
+    }
     if (runtime && runtime->cast_tx_lock) {
         xSemaphoreGive(runtime->cast_tx_lock);
     }
@@ -5304,6 +5333,37 @@ static void runtime_cast_record_metrics(esp_bms_idf_runtime_t *runtime,
     runtime->cast_metric_started_us = now_us;
 }
 
+typedef struct {
+    esp_bms_idf_runtime_t *runtime;
+    httpd_handle_t httpd;
+    int socket_fd;
+    int64_t started_us;
+    uint32_t sequence;
+    size_t jpeg_bytes;
+    esp_bms_lvgl_bridge_cast_metrics_t metrics;
+    uint8_t message[];
+} runtime_cast_job_t;
+
+static void runtime_cast_frame_completed(void *context, esp_err_t result)
+{
+    runtime_cast_job_t *job = context;
+    esp_bms_idf_runtime_t *runtime = job->runtime;
+    if (result == ESP_OK) {
+        const int64_t elapsed_us = esp_timer_get_time() - job->started_us;
+        runtime_cast_record_metrics(runtime, job->jpeg_bytes, job->metrics.decode_us,
+                                    job->metrics.present_us,
+                                    elapsed_us > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed_us);
+        result = runtime_cast_send_ack(runtime, job->httpd, job->socket_fd, job->sequence);
+    }
+    if (result != ESP_OK && __atomic_load_n(&runtime->cast_active, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&runtime->cast_exit_requested, true, __ATOMIC_RELEASE);
+        ESP_LOGW(TAG, "[cast] frame seq=%u failed: %s", (unsigned)job->sequence,
+                 esp_err_to_name(result));
+    }
+    heap_caps_free(job);
+    __atomic_sub_fetch(&runtime->cast_frames_pending, 1U, __ATOMIC_RELEASE);
+}
+
 esp_err_t esp_bms_idf_runtime_http_cast_ws_handler(httpd_req_t *req)
 {
     esp_bms_idf_runtime_t *runtime = (esp_bms_idf_runtime_t *)req->user_ctx;
@@ -5329,72 +5389,72 @@ esp_err_t esp_bms_idf_runtime_http_cast_ws_handler(httpd_req_t *req)
         esp_bms_idf_runtime_stop_cast(runtime, "invalid frame");
         return ESP_ERR_INVALID_SIZE;
     }
-    if (!runtime->cast_receive_buffer) {
-        esp_bms_idf_runtime_stop_cast(runtime, "receive buffer unavailable");
+    if (frame.len == 1U) {
+        uint8_t heartbeat;
+        frame.payload = &heartbeat;
+        ret = httpd_ws_recv_frame(req, &frame, sizeof(heartbeat));
+        if (ret == ESP_OK && esp_bms_cast_protocol_is_heartbeat(&heartbeat, frame.len)) {
+            __atomic_store_n(&runtime->cast_heartbeat_elapsed_ms, 0U, __ATOMIC_RELAXED);
+            return ESP_OK;
+        }
+        esp_bms_idf_runtime_stop_cast(runtime, "invalid heartbeat");
+        return ret == ESP_OK ? ESP_ERR_INVALID_SIZE : ret;
+    }
+
+    /* A just-delivered ACK may be on the wire while its callback returns. */
+    const uint32_t pending = __atomic_add_fetch(&runtime->cast_frames_pending, 1U, __ATOMIC_ACQ_REL);
+    if (pending > CAST_PIPELINE_FRAMES + 1U) {
+        __atomic_sub_fetch(&runtime->cast_frames_pending, 1U, __ATOMIC_RELEASE);
+        esp_bms_idf_runtime_stop_cast(runtime, "too many JPEG frames in flight");
+        return ESP_ERR_INVALID_STATE;
+    }
+    runtime_cast_job_t *job = heap_caps_malloc(sizeof(*job) + frame.len,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!job) {
+        __atomic_sub_fetch(&runtime->cast_frames_pending, 1U, __ATOMIC_RELEASE);
+        esp_bms_idf_runtime_stop_cast(runtime, "JPEG queue allocation failed");
         return ESP_ERR_NO_MEM;
     }
-    const int64_t frame_started_us = esp_timer_get_time();
-    frame.payload = runtime->cast_receive_buffer;
+    *job = (runtime_cast_job_t) {
+        .runtime = runtime,
+        .httpd = req->handle,
+        .socket_fd = httpd_req_to_sockfd(req),
+        .started_us = esp_timer_get_time(),
+    };
+    frame.payload = job->message;
     ret = httpd_ws_recv_frame(req, &frame, frame.len);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "[cast] receive payload failed: %s", esp_err_to_name(ret));
-        esp_bms_idf_runtime_stop_cast(runtime, "socket read failed");
-        return ret;
+    esp_bms_cast_jpeg_frame_t jpeg_frame = { 0 };
+    if (ret != ESP_OK || !esp_bms_cast_protocol_parse_jpeg_frame(job->message, frame.len, &jpeg_frame)) {
+        ESP_LOGW(TAG, "[cast] failed to read JPEG len=%u read=%s", (unsigned)frame.len, esp_err_to_name(ret));
+        heap_caps_free(job);
+        __atomic_sub_fetch(&runtime->cast_frames_pending, 1U, __ATOMIC_RELEASE);
+        esp_bms_idf_runtime_stop_cast(runtime, "invalid JPEG frame");
+        return ret == ESP_OK ? ESP_ERR_INVALID_SIZE : ret;
     }
     __atomic_store_n(&runtime->cast_heartbeat_elapsed_ms, 0U, __ATOMIC_RELAXED);
-
-    if (esp_bms_cast_protocol_is_heartbeat(runtime->cast_receive_buffer, frame.len)) {
-        return ESP_OK;
-    }
-    esp_bms_cast_jpeg_frame_t jpeg_frame = { 0 };
-    if (!esp_bms_cast_protocol_parse_jpeg_frame(runtime->cast_receive_buffer,
-                                                frame.len,
-                                                &jpeg_frame)) {
-        ESP_LOGW(TAG, "[cast] reject protocol frame len=%u type=%u version=%u rotation=%u",
-                 (unsigned)frame.len,
-                 (unsigned)runtime->cast_receive_buffer[0],
-                 (unsigned)(frame.len > 1U ? runtime->cast_receive_buffer[1] : 0U),
-                 (unsigned)(frame.len > 6U ? runtime->cast_receive_buffer[6] : 0U));
-        esp_bms_idf_runtime_stop_cast(runtime, "invalid JPEG frame");
-        return ESP_ERR_INVALID_SIZE;
-    }
+    job->sequence = jpeg_frame.sequence;
+    job->jpeg_bytes = jpeg_frame.jpeg_bytes;
     if (!runtime->cast_frame_active) {
         runtime->cast_frame_active = true;
         ESP_LOGI(TAG, "[cast] first JPEG frame received seq=%u bytes=%u",
-                 (unsigned)jpeg_frame.sequence,
-                 (unsigned)jpeg_frame.jpeg_bytes);
+                 (unsigned)job->sequence, (unsigned)job->jpeg_bytes);
     }
-    esp_bms_lvgl_bridge_cast_metrics_t metrics = { 0 };
     const esp_bms_display_service_command_t command = {
         .kind = ESP_BMS_DISPLAY_SERVICE_COMMAND_PRESENT_JPEG,
         .data.jpeg = {
             .sequence = jpeg_frame.sequence,
             .rotation = (esp_bms_display_rotation_t)jpeg_frame.rotation,
             .bytes = jpeg_frame.jpeg,
-            .byte_count = jpeg_frame.jpeg_bytes,
-            .metrics = &metrics,
+            .byte_count = job->jpeg_bytes,
+            .metrics = &job->metrics,
         },
     };
-    /* The queued command borrows both the receive buffer and stack metrics. */
-    ret = esp_bms_display_service_submit_command(&command, UINT32_MAX);
+    /* Each queued frame has independent storage until the display completes it. */
+    ret = esp_bms_display_service_queue_jpeg(&command, runtime_cast_frame_completed, job);
     if (ret != ESP_OK) {
-        esp_bms_idf_runtime_stop_cast(runtime, "JPEG present failed");
-        return ret;
-    }
-    const int64_t total_elapsed_us = esp_timer_get_time() - frame_started_us;
-    const uint32_t total_us = total_elapsed_us <= 0
-                                  ? 0U
-                                  : total_elapsed_us > UINT32_MAX
-                                        ? UINT32_MAX
-                                        : (uint32_t)total_elapsed_us;
-    runtime_cast_record_metrics(runtime,
-                                jpeg_frame.jpeg_bytes,
-                                metrics.decode_us,
-                                metrics.present_us,
-                                total_us);
-    ret = runtime_cast_send_ack(req, runtime, jpeg_frame.sequence);
-    if (ret != ESP_OK) {
-        esp_bms_idf_runtime_stop_cast(runtime, "ack send failed");
+        heap_caps_free(job);
+        __atomic_sub_fetch(&runtime->cast_frames_pending, 1U, __ATOMIC_RELEASE);
+        esp_bms_idf_runtime_stop_cast(runtime, "JPEG queue failed");
     }
     return ret;
 }
@@ -6890,22 +6950,6 @@ esp_err_t esp_bms_idf_runtime_start_bluetooth_advertising(esp_bms_idf_runtime_t 
     RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, true);
     runtime_project_bluetooth_snapshot(runtime);
 
-    const uint32_t internal_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    const size_t internal_free = heap_caps_get_free_size(internal_caps);
-    const bool setup_services_active = RUNTIME_FLAG(runtime, SETUP_AP_STARTED) ||
-                                       RUNTIME_FLAG(runtime, HTTP_SERVER_STARTED);
-    if (setup_services_active && internal_free < BLE_HOST_SETUP_RELEASE_THRESHOLD_BYTES) {
-        ESP_LOGW(TAG,
-                 "[ble] releasing setup services before init: internal8_free=%u threshold=%u",
-                 (unsigned)internal_free,
-                 (unsigned)BLE_HOST_SETUP_RELEASE_THRESHOLD_BYTES);
-        const esp_err_t stop_ret = esp_bms_idf_runtime_stop_setup_services(runtime);
-        if (stop_ret != ESP_OK) {
-            ESP_LOGW(TAG, "[ble] setup service release failed: %s", esp_err_to_name(stop_ret));
-        }
-        runtime_log_heap_state("ble_after_setup_release");
-    }
-
     esp_err_t ret = esp_bms_idf_runtime_ensure_ble_host(runtime);
     if (ret != ESP_OK) {
         RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
@@ -7185,12 +7229,21 @@ bool esp_bms_idf_runtime_tick(esp_bms_idf_runtime_t *runtime, uint32_t elapsed_m
         !RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) &&
         runtime->bluetooth_conn_handle == 0xFFFFU &&
         !RUNTIME_FLAG(runtime, BMS_SCAN_REQUESTED)) {
-        const esp_err_t ret = esp_bms_idf_runtime_start_bluetooth_advertising(runtime);
-        if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-            ESP_LOGW(TAG, "[bt] local Bluetooth advertising start failed: %s",
-                     esp_err_to_name(ret));
+        const bool setup_services_active = RUNTIME_FLAG(runtime, SETUP_AP_STARTED) ||
+                                           RUNTIME_FLAG(runtime, HTTP_SERVER_STARTED);
+        /* 优先保留已开启的热点，低内存时延后 BLE 冷启动并保留广播请求。 */
+        const bool defer_ble_host_init = setup_services_active &&
+            !RUNTIME_FLAG(runtime, BLE_HOST_READY) &&
+            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+                BLE_HOST_MIN_INTERNAL_FREE_BYTES;
+        if (!defer_ble_host_init) {
+            const esp_err_t ret = esp_bms_idf_runtime_start_bluetooth_advertising(runtime);
+            if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "[bt] local Bluetooth advertising start failed: %s",
+                         esp_err_to_name(ret));
+            }
+            changed = true;
         }
-        changed = true;
     }
 #endif
     if (runtime->bms_ble_driver && runtime->bms_ble_driver->tick) {

@@ -257,15 +257,24 @@ void set_music_page(const esp_bms_dashboard_snapshot_t *snapshot)
     }
 
     const bool ready = (snapshot->ble_media_hid_connected && !snapshot->ble_media_hid_suspended) || esp_bms_lvgl_ui_companion_connected();
-    const char *status = snapshot->ble_media_hid_suspended
-                             ? ui_t("挂起", "Suspended")
-                             : ready ? ui_t("已连接", "Connected") : ui_t("未连接", "Not connected");
+    const char *status = ready ? ui_t("已连接", "Connected")
+                         : snapshot->ble_media_hid_suspended ? ui_t("挂起", "Suspended")
+                         : ui_t("未连接", "Not connected");
     label_set_text_if_changed(s_ui.music_status, status);
     label_set_text_color_if_changed(s_ui.music_status,
                                     ready ? COLOR_SWITCH_ACTIVE : COLOR_SETTINGS_MUTED);
     for (size_t index = 0U; index < MUSIC_CONTROL_COUNT; ++index) {
         music_control_set_enabled(s_ui.music_controls[index], ready);
     }
+    // 伴随帧确认播放状态。HID 只有按键输出，不能用点击次数推断状态。
+    bool playing = false;
+    const bool playback_known = companion_music_playing(&playing);
+    const char *icon = playback_known ? (playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY)
+                                      : LV_SYMBOL_PLAY LV_SYMBOL_PAUSE;
+    const char *caption = playback_known ? (playing ? ui_t("暂停", "Pause") : ui_t("播放", "Play"))
+                                         : ui_t("播放", "Media");
+    label_set_text_if_changed(s_ui.music_control_icons[1], icon);
+    label_set_text_if_changed(s_ui.music_control_captions[1], caption);
 #else
     (void)snapshot;
 #endif

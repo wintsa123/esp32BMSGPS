@@ -54,6 +54,10 @@
             <meta-data android:name="android.accessibilityservice"
                 android:resource="@xml/cast_accessibility_service" />
         </service>
+        <provider android:name=".DiagnosticLogProvider"
+            android:authorities="${applicationId}.diagnostics"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <provider android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"

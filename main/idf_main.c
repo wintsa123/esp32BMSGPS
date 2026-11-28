@@ -2,6 +2,7 @@
 #include "esp_bms_display_service.h"
 #include "esp_bms_idf_runtime.h"
 #include "esp_bms_profile_hardware.h"
+#include "esp_bms_usb_console.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -18,7 +19,6 @@ static const char *TAG = "bms_idf_main";
 #define MAIN_LOOP_TASK_PRIORITY 4U
 #define MAIN_LOOP_PERIOD_MS 50U
 #define BOOT_READY_HOLD_MS 80U
-#define SETUP_AP_IDLE_TIMEOUT_MS (5U * 60U * 1000U)
 #define SETUP_AP_START_GUARD_MS 500U
 #define RESOURCE_DIAGNOSTICS_WINDOW_MS 1000U
 #define RESOURCE_DIAGNOSTICS_MAX_TASKS 48U
@@ -346,50 +346,69 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_bms_display_service_start(&config,
                                                    runtime.brightness_percent,
                                                    &runtime.snapshot));
+    const int64_t boot_started_us = esp_timer_get_time();
+    const uint8_t boot_style = runtime.snapshot.boot_animation_style;
+    const bool timed_gauge = boot_style == ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR ||
+                             boot_style == ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
     log_heap_state("first_ui");
 
     ESP_LOGI(TAG, "display path initialized");
     vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_PERIOD_MS));
-    boot_animation_update(15U, "DISPLAY READY");
-    boot_animation_update(25U, "SETTINGS LOADED");
+    if (!timed_gauge) {
+        boot_animation_update(15U, "DISPLAY READY");
+        boot_animation_update(25U, "SETTINGS LOADED");
+    }
     log_heap_state("display_settings");
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_bms_module_registry_start(&runtime));
-    boot_animation_update(35U, "BLE START");
+    if (!timed_gauge) {
+        boot_animation_update(35U, "BLE START");
+    }
 
-    if (esp_bms_module_registry_gps_enabled()) {
+    const bool gps_enabled = esp_bms_module_registry_gps_enabled();
+    if (gps_enabled || timed_gauge) {
         const int64_t gps_probe_start_us = esp_timer_get_time();
-        int64_t gps_probe_last_tick_us = gps_probe_start_us;
-        uint32_t gps_probe_elapsed_ms = 0U;
-        while (gps_probe_elapsed_ms < 3000U) {
+        int64_t last_tick_us = gps_probe_start_us;
+        const int64_t gauge_end_us = boot_started_us + ESP_BMS_BOOT_ANIMATION_DURATION_MS * 1000LL;
+        const int64_t gps_probe_end_us = gps_probe_start_us + 3000LL * 1000LL;
+        const int64_t loop_end_us = gps_enabled ? gps_probe_end_us : gauge_end_us;
+        while (last_tick_us < loop_end_us) {
             vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_PERIOD_MS));
             const int64_t now_us = esp_timer_get_time();
-            const uint32_t tick_elapsed_ms =
-                (uint32_t)((now_us - gps_probe_last_tick_us) / 1000);
-            gps_probe_last_tick_us = now_us;
-            (void)esp_bms_idf_runtime_tick(
-                &runtime, tick_elapsed_ms > 0U ? tick_elapsed_ms : MAIN_LOOP_PERIOD_MS);
-            esp_bms_module_registry_tick(&runtime,
-                                         tick_elapsed_ms > 0U ? tick_elapsed_ms : MAIN_LOOP_PERIOD_MS);
-            const uint64_t wall_elapsed_ms =
-                (uint64_t)(now_us - gps_probe_start_us) / UINT64_C(1000);
-            gps_probe_elapsed_ms = wall_elapsed_ms >= 3000U ? 3000U : (uint32_t)wall_elapsed_ms;
-            const char *gps_status = esp_bms_module_registry_gps_is_available(&runtime)
-                                         ? "GPS READY"
-                                         : "GPS CHECK";
-            boot_animation_update((uint8_t)(35U + ((gps_probe_elapsed_ms * 50U) / 3000U)),
-                                  gps_status);
+            const uint32_t elapsed_ms = (uint32_t)((now_us - last_tick_us) / 1000);
+            last_tick_us = now_us;
+            const uint32_t tick_ms = elapsed_ms > 0U ? elapsed_ms : MAIN_LOOP_PERIOD_MS;
+            (void)esp_bms_idf_runtime_tick(&runtime, tick_ms);
+            esp_bms_module_registry_tick(&runtime, tick_ms);
+            if (timed_gauge) {
+                const uint8_t progress = now_us >= gauge_end_us
+                                             ? 100U
+                                             : (uint8_t)((now_us - boot_started_us) * 100 /
+                                                         (gauge_end_us - boot_started_us));
+                boot_animation_update(progress, "BOOT");
+            } else {
+                const uint32_t probe_ms = now_us >= gps_probe_end_us
+                                              ? 3000U
+                                              : (uint32_t)((now_us - gps_probe_start_us) / 1000);
+                const char *gps_status = esp_bms_module_registry_gps_is_available(&runtime)
+                                             ? "GPS READY"
+                                             : "GPS CHECK";
+                boot_animation_update((uint8_t)(35U + ((probe_ms * 50U) / 3000U)), gps_status);
+            }
         }
+    }
+    if (gps_enabled) {
         (void)esp_bms_module_registry_gps_finish_startup_probe(&runtime);
-        boot_animation_update(92U,
-                              esp_bms_module_registry_gps_is_available(&runtime)
-                                  ? "GPS READY"
-                                  : "GPS OFFLINE");
-    } else {
-        boot_animation_update(92U, "MODULES READY");
+    }
+    if (!timed_gauge) {
+        const char *ready = gps_enabled ? (esp_bms_module_registry_gps_is_available(&runtime)
+                                               ? "GPS READY"
+                                               : "GPS OFFLINE")
+                                        : "MODULES READY";
+        boot_animation_update(92U, ready);
     }
     boot_animation_update(100U, "SYSTEM READY");
-    vTaskDelay(pdMS_TO_TICKS(BOOT_READY_HOLD_MS));
+    vTaskDelay(pdMS_TO_TICKS(timed_gauge ? ESP_BMS_BOOT_ANIMATION_READY_HOLD_MS : BOOT_READY_HOLD_MS));
 
     const esp_bms_display_service_command_t boot_finish_command = {
         .kind = ESP_BMS_DISPLAY_SERVICE_COMMAND_BOOT_FINISH,
@@ -401,11 +420,11 @@ void app_main(void)
         ESP_LOGE(TAG, "boot animation finish failed: %s",
                  esp_err_to_name(boot_finish_ret));
     }
+    esp_bms_usb_console_init();
     log_heap_state("boot_ready");
 
     bool delayed_display_settings_save_pending = false;
     uint32_t delayed_display_settings_save_ms = 0;
-    uint32_t setup_ap_idle_elapsed_ms = 0;
     uint32_t setup_ap_start_guard_ms = 0;
 #if ESP_BMS_FEATURE_CAST
     bool cast_modules_suspended = false;
@@ -480,6 +499,11 @@ void app_main(void)
             ESP_LOGE(TAG, "take UI action failed: %s", esp_err_to_name(ret));
             continue;
         }
+        bool usb_ap_toggle = false;
+        if (action_event.action == ESP_BMS_LVGL_ACTION_NONE) {
+            esp_bms_usb_console_poll(&runtime, &action_event);
+            usb_ap_toggle = action_event.action == ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING;
+        }
         esp_bms_idf_runtime_set_active_data_source(&runtime,
                                                    esp_bms_display_service_stable_data_source());
         esp_bms_lvgl_action_t action = action_event.action;
@@ -497,17 +521,10 @@ void app_main(void)
             esp_bms_dashboard_snapshot_flag_get(&runtime.snapshot,
                                                 ESP_BMS_DASHBOARD_FLAG_SETUP_AP_ENABLED);
         if (action == ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING &&
-            setup_ap_enabled && setup_ap_start_guard_ms > 0U) {
+            !usb_ap_toggle && setup_ap_enabled && setup_ap_start_guard_ms > 0U) {
             action_event.action = ESP_BMS_LVGL_ACTION_NONE;
             action = ESP_BMS_LVGL_ACTION_NONE;
             ESP_LOGW(TAG, "ignored duplicate setup AP toggle during startup");
-        }
-        if ((setup_ap_started || http_server_started) && runtime.setup_ap_clients == 0U) {
-            if (setup_ap_idle_elapsed_ms <= SETUP_AP_IDLE_TIMEOUT_MS - MAIN_LOOP_PERIOD_MS) {
-                setup_ap_idle_elapsed_ms += MAIN_LOOP_PERIOD_MS;
-            }
-        } else {
-            setup_ap_idle_elapsed_ms = 0;
         }
         const bool should_start_setup_services =
             action == ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING &&
@@ -515,10 +532,9 @@ void app_main(void)
             setup_service_start_stage == SETUP_SERVICE_START_IDLE &&
             (!setup_ap_started || !http_server_started);
         const bool should_stop_setup_services =
-            (action == ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING &&
-             setup_ap_enabled &&
-             (setup_ap_started || http_server_started)) ||
-            (setup_ap_idle_elapsed_ms >= SETUP_AP_IDLE_TIMEOUT_MS);
+            action == ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING &&
+            setup_ap_enabled &&
+            (setup_ap_started || http_server_started);
         const bool action_changed =
             esp_bms_idf_runtime_apply_action_event(&runtime, &action_event);
         if (action == ESP_BMS_LVGL_ACTION_RESTORE_DEFAULTS && action_changed) {
@@ -636,11 +652,6 @@ void app_main(void)
 
         if (should_stop_setup_services) {
             setup_service_start_stage = SETUP_SERVICE_START_IDLE;
-            if (setup_ap_idle_elapsed_ms >= SETUP_AP_IDLE_TIMEOUT_MS) {
-                ESP_LOGI(TAG, "setup AP idle for %u ms; stopping setup services",
-                         (unsigned)setup_ap_idle_elapsed_ms);
-            }
-            setup_ap_idle_elapsed_ms = 0;
             log_heap_state("setup_stop_before");
             ret = esp_bms_module_registry_stop_setup_services(&runtime);
             if (ret != ESP_OK) {

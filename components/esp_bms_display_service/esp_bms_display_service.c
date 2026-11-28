@@ -38,6 +38,8 @@ typedef struct {
     esp_bms_display_service_command_t command;
     uint32_t token;
     int64_t queued_us;
+    esp_bms_display_service_jpeg_done_t jpeg_done;
+    void *jpeg_context;
 } command_item_t;
 
 typedef struct {
@@ -421,9 +423,14 @@ static esp_err_t service_process_command(const esp_bms_display_service_command_t
             if (!service_rotation_is_valid(command->data.rotation.rotation)) {
                 return ESP_ERR_INVALID_ARG;
             }
-            esp_err_t ret = esp_bms_lvgl_bridge_set_rotation(command->data.rotation.rotation);
+            const esp_bms_display_rotation_t rotation = command->data.rotation.rotation;
+            esp_err_t ret = esp_bms_lvgl_bridge_set_rotation(rotation);
             if (ret == ESP_OK) {
-                s_service.current_rotation = command->data.rotation.rotation;
+                if (s_service.current_rotation != rotation) {
+                    esp_bms_lvgl_bridge_cancel_touch_calibration();
+                    (void)esp_bms_lvgl_ui_touch_calibration_result(false);
+                }
+                s_service.current_rotation = rotation;
                 ret = esp_bms_lvgl_ui_update(&s_service.last_snapshot);
             }
             return ret;
@@ -477,11 +484,15 @@ static void service_process_commands(void)
         (void)xQueueReceive(s_service.command_queue, &item, 0);
         drag_perf_record_queue_delay(true, item.queued_us);
         const esp_err_t result = service_process_command(&item.command);
-        const command_result_t response = {
-            .token = item.token,
-            .result = result,
-        };
-        (void)xQueueOverwrite(s_service.result_queue, &response);
+        if (item.jpeg_done) {
+            item.jpeg_done(item.jpeg_context, result);
+        } else {
+            const command_result_t response = {
+                .token = item.token,
+                .result = result,
+            };
+            (void)xQueueOverwrite(s_service.result_queue, &response);
+        }
         if (result != ESP_OK) {
             ESP_LOGW(TAG,
                      "command=%u queue_us=%lld result=%s",
@@ -816,6 +827,24 @@ esp_err_t esp_bms_display_service_submit_command(
     }
     xSemaphoreGive(s_service.command_mutex);
     return ret;
+}
+
+esp_err_t esp_bms_display_service_queue_jpeg(
+    const esp_bms_display_service_command_t *command,
+    esp_bms_display_service_jpeg_done_t done,
+    void *context)
+{
+    ESP_RETURN_ON_FALSE(command && command->kind == ESP_BMS_DISPLAY_SERVICE_COMMAND_PRESENT_JPEG && done,
+                        ESP_ERR_INVALID_ARG, TAG, "JPEG command and completion are required");
+    ESP_RETURN_ON_FALSE(s_service.running && service_cast_active(), ESP_ERR_INVALID_STATE, TAG,
+                        "display service is not casting");
+    const command_item_t item = {
+        .command = *command,
+        .queued_us = esp_timer_get_time(),
+        .jpeg_done = done,
+        .jpeg_context = context,
+    };
+    return xQueueSend(s_service.command_queue, &item, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
 esp_err_t esp_bms_display_service_take_action_event(esp_bms_lvgl_action_event_t *event)

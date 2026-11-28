@@ -49,19 +49,14 @@ int32_t page_target_scroll_x(esp_bms_lvgl_page_t page)
     if (page == ESP_BMS_LVGL_PAGE_MUSIC) {
         return s_ui.width * index;
     }
+    ++index;
 #endif
-    return 0;
+    return page == ESP_BMS_LVGL_PAGE_NAVIGATION ? s_ui.width * index : 0;
 }
 
 int32_t page_last_scroll_x(void)
 {
-#if MUSIC_PAGE_ENABLED
-    return page_target_scroll_x(ESP_BMS_LVGL_PAGE_MUSIC);
-#elif ESP_BMS_FEATURE_CAST
-    return page_target_scroll_x(ESP_BMS_LVGL_PAGE_CAST);
-#else
-    return page_target_scroll_x(ESP_BMS_LVGL_PAGE_GPS);
-#endif
+    return page_target_scroll_x(ESP_BMS_LVGL_PAGE_NAVIGATION);
 }
 
 esp_bms_lvgl_page_t page_from_scroll_x(int32_t scroll_x)
@@ -86,8 +81,9 @@ esp_bms_lvgl_page_t page_from_scroll_x(int32_t scroll_x)
     if (index == 1) {
         return ESP_BMS_LVGL_PAGE_MUSIC;
     }
+    --index;
 #endif
-    return ESP_BMS_LVGL_PAGE_BATTERY;
+    return index == 1 ? ESP_BMS_LVGL_PAGE_NAVIGATION : ESP_BMS_LVGL_PAGE_BATTERY;
 }
 
 static const char *page_transition_title(esp_bms_lvgl_page_t page)
@@ -106,6 +102,8 @@ static const char *page_transition_title(esp_bms_lvgl_page_t page)
 #else
         return "MUSIC";
 #endif
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
+        return "NAV";
     default:
         return "";
     }
@@ -129,6 +127,8 @@ static lv_obj_t *page_transition_card_for_page(esp_bms_lvgl_page_t page)
         return s_ui.page_transition_cast_card;
     case ESP_BMS_LVGL_PAGE_MUSIC:
         return s_ui.page_transition_music_card;
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
+        return s_ui.page_transition_navigation_card;
     default:
         return NULL;
     }
@@ -263,14 +263,17 @@ static void page_transition_hide(void)
     page_transition_card_set_full(s_ui.page_transition_gps_card);
     page_transition_card_set_full(s_ui.page_transition_cast_card);
     page_transition_card_set_full(s_ui.page_transition_music_card);
+    page_transition_card_set_full(s_ui.page_transition_navigation_card);
     set_obj_hidden(s_ui.battery_page, false);
     set_obj_hidden(s_ui.gps_page, false);
     set_obj_hidden(s_ui.cast_page, false);
     set_obj_hidden(s_ui.music_page, false);
+    set_obj_hidden(s_ui.navigation_page, false);
     set_obj_hidden(s_ui.page_transition_battery, true);
     set_obj_hidden(s_ui.page_transition_gps, true);
     set_obj_hidden(s_ui.page_transition_cast, true);
     set_obj_hidden(s_ui.page_transition_music, true);
+    set_obj_hidden(s_ui.page_transition_navigation, true);
 }
 
 void page_transition_show(void)
@@ -295,14 +298,18 @@ void page_transition_show(void)
         lv_obj_set_x(s_ui.page_transition_music,
                      page_target_scroll_x(ESP_BMS_LVGL_PAGE_MUSIC));
     }
+    lv_obj_set_x(s_ui.page_transition_navigation,
+                 page_target_scroll_x(ESP_BMS_LVGL_PAGE_NAVIGATION));
     set_obj_hidden(s_ui.page_transition_battery, false);
     set_obj_hidden(s_ui.page_transition_gps, false);
     set_obj_hidden(s_ui.page_transition_cast, false);
     set_obj_hidden(s_ui.page_transition_music, false);
+    set_obj_hidden(s_ui.page_transition_navigation, false);
     page_transition_card_set_full(s_ui.page_transition_battery_card);
     page_transition_card_set_full(s_ui.page_transition_gps_card);
     page_transition_card_set_full(s_ui.page_transition_cast_card);
     page_transition_card_set_full(s_ui.page_transition_music_card);
+    page_transition_card_set_full(s_ui.page_transition_navigation_card);
     lv_obj_t *current_card = page_transition_card_for_page(s_ui.page);
     if (current_card != s_ui.page_transition_battery_card) {
         page_transition_card_set_compact(s_ui.page_transition_battery_card);
@@ -316,10 +323,14 @@ void page_transition_show(void)
     if (current_card != s_ui.page_transition_music_card) {
         page_transition_card_set_compact(s_ui.page_transition_music_card);
     }
+    if (current_card != s_ui.page_transition_navigation_card) {
+        page_transition_card_set_compact(s_ui.page_transition_navigation_card);
+    }
     set_obj_hidden(s_ui.battery_page, true);
     set_obj_hidden(s_ui.gps_page, true);
     set_obj_hidden(s_ui.cast_page, true);
     set_obj_hidden(s_ui.music_page, true);
+    set_obj_hidden(s_ui.navigation_page, true);
     page_transition_card_animate(current_card, false);
 }
 
@@ -396,6 +407,9 @@ static lv_obj_t *page_transition_page_create(lv_obj_t *parent,
     case ESP_BMS_LVGL_PAGE_MUSIC:
         s_ui.page_transition_music_card = card;
         break;
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
+        s_ui.page_transition_navigation_card = card;
+        break;
     default:
         break;
     }
@@ -420,6 +434,8 @@ static void page_transition_create(lv_obj_t *parent)
 #else
     s_ui.page_transition_music = NULL;
 #endif
+    s_ui.page_transition_navigation = page_transition_page_create(parent,
+                                                                   ESP_BMS_LVGL_PAGE_NAVIGATION);
 }
 
 void finish_page_scroll_state(bool flush_snapshot)
@@ -1005,7 +1021,6 @@ static void create_music_page_content(void)
     memset(s_ui.music_controls, 0, sizeof(s_ui.music_controls));
     memset(s_ui.music_control_icons, 0, sizeof(s_ui.music_control_icons));
     memset(s_ui.music_control_captions, 0, sizeof(s_ui.music_control_captions));
-    s_ui.music_play_paused = false;
     const int32_t content_h = s_ui.height - 120;
     lv_obj_t *title = label(s_ui.music_page, 16, 24, s_ui.width - 32, 32, &lv_font_montserrat_24);
     lv_label_set_text(title, "MUSIC");
@@ -1043,6 +1058,28 @@ static void create_music_page_content(void)
         s_ui.music_control_captions[i] = caption;
     }
     set_music_page(&s_ui.last_snapshot);
+}
+
+static void create_navigation_page_content(void)
+{
+    lv_obj_t *page = s_ui.navigation_page;
+    const int32_t text_width = s_ui.width - 32;
+    const int32_t center_y = s_ui.height / 2;
+    lv_obj_t *title = label(page, 16, center_y - 64, text_width, 32, &lv_font_montserrat_24);
+    lv_label_set_text(title, page_transition_title(ESP_BMS_LVGL_PAGE_NAVIGATION));
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(title, COLOR_BOOT_CYAN, LV_PART_MAIN);
+
+    lv_obj_t *status = label(page, 16, center_y - 12, text_width, 24, &settings_zh_16);
+    lv_label_set_text(status, ui_t("等待同步路线", "Waiting for route"));
+    lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(status, COLOR_WHITE, LV_PART_MAIN);
+
+    lv_obj_t *hint = label(page, 16, center_y + 22, text_width, 54, &settings_zh_16);
+    lv_label_set_text(hint, ui_t("连接设备蓝牙后\n打开手机 App 的 NAV 功能",
+                                 "Connect the device via Bluetooth.\nStart navigation in the phone app."));
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(hint, COLOR_MUTED, LV_PART_MAIN);
 }
 
 static void create_battery_page_content(void)
@@ -1280,6 +1317,8 @@ static lv_obj_t *dashboard_page_shell(esp_bms_lvgl_page_t page)
         return s_ui.cast_page;
     case ESP_BMS_LVGL_PAGE_MUSIC:
         return s_ui.music_page;
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
+        return s_ui.navigation_page;
     default:
         return NULL;
     }
@@ -1392,6 +1431,9 @@ void dashboard_page_content_release(esp_bms_lvgl_page_t page)
         s_ui.music_title = NULL;
         memset(s_ui.music_controls, 0, sizeof(s_ui.music_controls));
         break;
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
+        lv_obj_clean(shell);
+        break;
     default:
         return;
     }
@@ -1419,6 +1461,9 @@ void dashboard_pages_release_except(esp_bms_lvgl_page_t page)
     if (page != ESP_BMS_LVGL_PAGE_MUSIC) {
         dashboard_page_content_release(ESP_BMS_LVGL_PAGE_MUSIC);
     }
+    if (page != ESP_BMS_LVGL_PAGE_NAVIGATION) {
+        dashboard_page_content_release(ESP_BMS_LVGL_PAGE_NAVIGATION);
+    }
 }
 
 void dashboard_page_content_ensure(esp_bms_lvgl_page_t page)
@@ -1442,6 +1487,9 @@ void dashboard_page_content_ensure(esp_bms_lvgl_page_t page)
         break;
     case ESP_BMS_LVGL_PAGE_MUSIC:
         create_music_page_content();
+        break;
+    case ESP_BMS_LVGL_PAGE_NAVIGATION:
+        create_navigation_page_content();
         break;
     default:
         return;
@@ -1590,6 +1638,14 @@ void create_screen(lv_display_t *display)
     s_ui.music_title = NULL;
     memset(s_ui.music_controls, 0, sizeof(s_ui.music_controls));
 #endif
+
+    s_ui.navigation_page = lv_obj_create(s_ui.pages);
+    clear_style(s_ui.navigation_page);
+    lv_obj_set_pos(s_ui.navigation_page, page_target_scroll_x(ESP_BMS_LVGL_PAGE_NAVIGATION), 0);
+    lv_obj_set_size(s_ui.navigation_page, s_ui.width, page_h);
+    lv_obj_set_style_bg_color(s_ui.navigation_page, COLOR_BG, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_ui.navigation_page, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_add_flag(s_ui.navigation_page, LV_OBJ_FLAG_SNAPPABLE);
 
     create_battery_page_content();
 

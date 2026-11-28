@@ -34,16 +34,16 @@ class CompanionInstrumentedChecks : Instrumentation() {
         if (checkName == "connected-media") {
             try {
                 checkConnectedMedia()
-                finish(Activity.RESULT_OK,Bundle().apply { putString("stream","APK media service completed live Wi-Fi playback and pause exercise\n") })
+                finish(Activity.RESULT_OK,Bundle().apply { putString("stream","APK automatically opened the real device music page, with live Wi-Fi playback and pause\n") })
             } catch (error: Throwable) {
                 finish(Activity.RESULT_CANCELED,Bundle().apply { putString("stream",error.stackTraceToString()) })
             }
             return
         }
-        if (checkName == "riding") {
+        if (checkName == "riding" || checkName == "riding-tiles") {
             try {
-                CompanionRidingChecks.run(this)
-                finish(Activity.RESULT_OK,Bundle().apply { putString("stream","Real JS API riding, geocoding, route conversion, Tianditu tile, and cancellation checks passed\n") })
+                CompanionRidingChecks.run(this, requireBasemap = checkName == "riding-tiles")
+                finish(Activity.RESULT_OK,Bundle().apply { putString("stream","Default Amap riding, geocoding, route conversion, and cancellation checks passed\n") })
             } catch (error: Throwable) {
                 finish(Activity.RESULT_CANCELED,Bundle().apply { putString("stream",error.stackTraceToString()) })
             }
@@ -82,8 +82,8 @@ class CompanionInstrumentedChecks : Instrumentation() {
             val points=listOf(NavPoint(31.2304,121.4737),NavPoint(31.232,121.4737),NavPoint(31.232,121.477))
             val nav=LocalNavigator(NavRoute(points,listOf(NavStep(1,"右转进入测试路","测试路"),NavStep(2,"到达演示终点","测试路")),150,"演示终点"))
             val progress=nav.update(points[0],5f,1000)
-            save("navigation-320x480",1,CompanionNavigationFrame.render(targetContext,320,480,nav,progress,""))
-            save("navigation-480x320",1,CompanionNavigationFrame.render(targetContext,480,320,nav,progress,""))
+            save("navigation-320x480",1,CompanionNavigationFrame.render(targetContext,320,480,nav,progress))
+            save("navigation-480x320",1,CompanionNavigationFrame.render(targetContext,480,320,nav,progress))
             verifyMusicNotification(checkNotNull(session))
             startActivitySync(Intent(targetContext,CompanionActivity::class.java).putExtra("page","music").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             SystemClock.sleep(1000)
@@ -102,6 +102,11 @@ class CompanionInstrumentedChecks : Instrumentation() {
         val activity = startActivitySync(Intent(targetContext,CompanionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         var fixture: MediaSession? = null
         try {
+            val host = checkNotNull(targetContext.getSharedPreferences("companion", android.content.Context.MODE_PRIVATE)
+                .getString("wifi_host",null)) { "Connect to the board over Wi-Fi before this check" }
+            val transport = DeviceApi.httpTransport(host)
+            fun displayPage() = JSONObject(transport.request("GET","/api/companion",null)).getInt("page")
+            check(displayPage() == -1) { "Start the board on its dashboard before this check" }
             runOnMainSync {
                 fixture = MediaSession(targetContext,"companion-wifi-e2e").apply {
                     setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,"长路 · 实板测试")
@@ -113,6 +118,11 @@ class CompanionInstrumentedChecks : Instrumentation() {
             }
             awaitMusic("Live playback and first lyric",18000) {
                 it.title == "长路 · 实板测试" && it.line == "第一句歌词" && it.playback == CompanionMusic.Playback.PLAYING
+            }
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            while (displayPage() != 0) {
+                check(SystemClock.elapsedRealtime() < deadline) { "Automatic playback did not select the board music page" }
+                SystemClock.sleep(250)
             }
             check(CompanionService.linkStatus.startsWith("Wi-Fi")) { CompanionService.linkStatus }
             SystemClock.sleep(4000)
