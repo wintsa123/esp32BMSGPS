@@ -21,6 +21,7 @@
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "lwip/sockets.h"
 #if ESP_BMS_FEATURE_BLE
 #include "esp_bt.h"
 #include "host/ble_gap.h"
@@ -5056,6 +5057,12 @@ esp_err_t esp_bms_idf_runtime_http_cast_connected(httpd_req_t *req)
     }
     runtime->cast_frame_active = false;
     runtime->cast_socket_fd = httpd_req_to_sockfd(req);
+    /* WebSocket 分两次发送帧头和 ACK 负载，禁用小包合并等待。 */
+    const int tcp_no_delay = 1;
+    if (setsockopt(runtime->cast_socket_fd, IPPROTO_TCP, TCP_NODELAY,
+                   &tcp_no_delay, sizeof(tcp_no_delay)) != 0) {
+        ESP_LOGW(TAG, "[cast] enable TCP_NODELAY failed fd=%d", runtime->cast_socket_fd);
+    }
     runtime->cast_httpd = req->handle;
     runtime->cast_rotation = (uint8_t)ESP_BMS_DISPLAY_ROTATION_PORTRAIT;
     runtime->cast_width = 0U;

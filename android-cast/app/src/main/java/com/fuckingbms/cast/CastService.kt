@@ -14,6 +14,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -27,9 +28,10 @@ import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
@@ -40,6 +42,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 
 private const val CAST_METRICS_LOG_WINDOW_NANOS = 5_000_000_000L
+private const val CAST_HEARTBEAT_INTERVAL_NANOS = 2_000_000_000L
 /* Panel-space movement below this is treated as a tap rather than a swipe. */
 private const val TOUCH_TAP_SLOP_PX = 12
 
@@ -63,11 +66,13 @@ class CastService : Service() {
     private var displayHeight = 0
     private var cropInsets = CaptureInsets.ZERO
     @Volatile private var running = false
-    @Volatile private var latest: CapturedFrame? = null
-    private var socket: CastSocket? = null
+    private val frameAvailable = Object()
+    private var latest: CapturedFrame? = null
+    @Volatile private var socket: CastSocket? = null
     private var failed = false
     private var captureSequence = 0L
-    private var lastCaptureAtNanos = 0L
+    private lateinit var captureCadence: CastCaptureCadence
+    private lateinit var jpegQuality: CastJpegQuality
     private var sourceBitmap: Bitmap? = null
     private var sourcePixelBuffer: ByteBuffer? = null
     private var targetBitmap: Bitmap? = null
@@ -87,7 +92,7 @@ class CastService : Service() {
     }
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            running = false
+            stopCapture()
             socket?.close()
             socket = null
             reader?.close()
@@ -108,7 +113,14 @@ class CastService : Service() {
             intent.getIntExtra("inset_right", 0),
             intent.getIntExtra("inset_bottom", 0),
         )
-        running = true; failed = false; latest = null; captureSequence = 0L; castInfo = info
+        synchronized(frameAvailable) {
+            latest = null
+            running = true
+        }
+        failed = false
+        captureSequence = 0L
+        castInfo = info
+        jpegQuality = CastJpegQuality(maxOf(info.jpegQuality, CastProtocol.PREFERRED_JPEG_QUALITY), info.maxFrameBytes)
         report(STATE_CONNECTING)
         projection = (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(result, grant)
         projection!!.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
@@ -153,7 +165,7 @@ class CastService : Service() {
             if (virtualDisplay == null) {
                 next.close()
                 failed = true
-                running = false
+                stopCapture()
                 report(STATE_FAILED, "无法创建屏幕录制画面")
                 stopSelf()
                 return
@@ -166,57 +178,34 @@ class CastService : Service() {
         reader = next
         captureWidth = width
         captureHeight = height
-        latest = null
+        captureCadence = CastCaptureCadence(info.targetFps)
+        synchronized(frameAvailable) { latest = null }
         previous?.setOnImageAvailableListener(null, null)
         previous?.close()
     }
 
     private fun consumeImage(source: ImageReader, info: CastInfo) {
-        if (source !== reader) return
-        val image = try {
-            source.acquireLatestImage()
-        } catch (_: IllegalStateException) {
-            null
-        } ?: return
+        if (!running || source !== reader) return
         try {
-            val target = info.targetFor(image.width, image.height)
+            val image = source.acquireLatestImage() ?: return
             val capturedAtNanos = SystemClock.elapsedRealtimeNanos()
-            val minimumIntervalNanos = 1_000_000_000L / info.targetFps
-            if (capturedAtNanos - lastCaptureAtNanos < minimumIntervalNanos) return
-            lastCaptureAtNanos = capturedAtNanos
-
-            val plane = image.planes[0]
-            if (plane.pixelStride != 4 || plane.rowStride < image.width * 4 || plane.rowStride % 4 != 0) return
-            val paddedWidth = plane.rowStride / plane.pixelStride
-            val requiredBytesLong = plane.rowStride.toLong() * image.height
-            val minimumBytesLong = plane.rowStride.toLong() * (image.height - 1) + image.width * 4L
-            if (requiredBytesLong > Int.MAX_VALUE) return
-            val requiredBytes = requiredBytesLong.toInt()
-            val planePixels = plane.buffer.duplicate().apply { rewind() }
-            if (planePixels.remaining().toLong() < minimumBytesLong) return
-
-            val sourceFrame = bitmap(sourceBitmap, paddedWidth, image.height).also { sourceBitmap = it }
-            val sourcePixels = if (planePixels.remaining() >= requiredBytes) {
-                planePixels.apply { limit(position() + requiredBytes) }
-            } else {
-                val staging = sourcePixelBuffer?.takeIf { it.capacity() >= requiredBytes }
-                    ?: ByteBuffer.allocateDirect(requiredBytes).also { sourcePixelBuffer = it }
-                staging.clear()
-                staging.put(planePixels)
-                while (staging.position() < requiredBytes) staging.put(0.toByte())
-                staging.flip()
-                staging
+            val imageWidth: Int
+            val imageHeight: Int
+            val sourceFrame = image.use {
+                if (!captureCadence.shouldCapture(capturedAtNanos)) return
+                imageWidth = it.width
+                imageHeight = it.height
+                copyCapturePixels(it) ?: return
             }
-            sourceFrame.copyPixelsFromBuffer(sourcePixels)
-
+            val target = info.targetFor(imageWidth, imageHeight)
             val output = bitmap(targetBitmap, target.width, target.height)
             if (output !== targetBitmap) {
                 targetBitmap = output
                 targetCanvas = Canvas(output)
             }
             val layout = castLayoutFor(
-                imageWidth = image.width,
-                imageHeight = image.height,
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
                 sourceWidth = displayWidth,
                 sourceHeight = displayHeight,
                 insets = cropInsets,
@@ -224,8 +213,8 @@ class CastService : Service() {
                 targetHeight = target.height,
             )
             touchGeometry = CastTouchGeometry(
-                imageWidth = image.width,
-                imageHeight = image.height,
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
                 sourceWidth = displayWidth,
                 sourceHeight = displayHeight,
                 layout = layout,
@@ -239,37 +228,72 @@ class CastService : Service() {
                 scalePaint,
             )
             val encodeStartedAtNanos = SystemClock.elapsedRealtimeNanos()
-            val jpeg = compressJpeg(output, info) ?: return
-            latest = CapturedFrame(
+            val encoded = compressJpeg(output) ?: return
+            val frame = CapturedFrame(
                 id = ++captureSequence,
                 target = target,
-                jpeg = jpeg,
+                jpeg = encoded.bytes,
+                quality = encoded.quality,
                 capturedAtNanos = capturedAtNanos,
+                encodeStartedAtNanos = encodeStartedAtNanos,
                 encodeNanos = SystemClock.elapsedRealtimeNanos() - encodeStartedAtNanos,
             )
+            synchronized(frameAvailable) {
+                if (!running) return
+                latest = frame
+                frameAvailable.notifyAll()
+            }
         } catch (_: IllegalStateException) {
-            // A rotation can close the old ImageReader while its callback is in flight.
+            // 旋转或停止投屏时，正在读取的 ImageReader 可能已被关闭。
             return
         } catch (error: RuntimeException) {
             Log.e("CastService", "[cast] capture failed", error)
-            return
-        } finally { image.close() }
+        }
+    }
+
+    private fun copyCapturePixels(image: Image): Bitmap? {
+        val plane = image.planes[0]
+        if (plane.pixelStride != 4 || plane.rowStride < image.width * 4 || plane.rowStride % 4 != 0) return null
+        val paddedWidth = plane.rowStride / plane.pixelStride
+        val requiredBytesLong = plane.rowStride.toLong() * image.height
+        val minimumBytesLong = plane.rowStride.toLong() * (image.height - 1) + image.width * 4L
+        if (requiredBytesLong > Int.MAX_VALUE) return null
+        val requiredBytes = requiredBytesLong.toInt()
+        val planePixels = plane.buffer.duplicate().apply { rewind() }
+        if (planePixels.remaining().toLong() < minimumBytesLong) return null
+
+        val sourceFrame = bitmap(sourceBitmap, paddedWidth, image.height).also { sourceBitmap = it }
+        val sourcePixels = if (planePixels.remaining() >= requiredBytes) {
+            planePixels.apply { limit(position() + requiredBytes) }
+        } else {
+            val staging = sourcePixelBuffer?.takeIf { it.capacity() >= requiredBytes }
+                ?: ByteBuffer.allocateDirect(requiredBytes).also { sourcePixelBuffer = it }
+            staging.clear()
+            staging.put(planePixels)
+            while (staging.position() < requiredBytes) staging.put(0.toByte())
+            staging.flip()
+            staging
+        }
+        sourceFrame.copyPixelsFromBuffer(sourcePixels)
+        return sourceFrame
     }
 
     private fun bitmap(current: Bitmap?, width: Int, height: Int): Bitmap =
         current?.takeIf { it.width == width && it.height == height }
             ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
 
-    private fun compressJpeg(bitmap: Bitmap, info: CastInfo): ByteArray? {
-        jpegBuffer.reset()
-        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, info.jpegQuality, jpegBuffer)) return null
-        if (jpegBuffer.size() <= info.maxFrameBytes) return jpegBuffer.toByteArray()
-        if (info.jpegQuality <= CastProtocol.FALLBACK_JPEG_QUALITY) return null
-        jpegBuffer.reset()
-        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, CastProtocol.FALLBACK_JPEG_QUALITY, jpegBuffer) ||
-            jpegBuffer.size() > info.maxFrameBytes
-        ) return null
-        return jpegBuffer.toByteArray()
+    private fun compressJpeg(bitmap: Bitmap): EncodedJpeg? {
+        // 最多重编码一次，复杂画面沿用降低后的质量。
+        repeat(2) {
+            val quality = jpegQuality.current
+            jpegBuffer.reset()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, jpegBuffer)) return null
+            val bytes = jpegBuffer.size()
+            if (bytes == 0) return null
+            if (jpegQuality.recordSize(bytes)) return EncodedJpeg(jpegBuffer.toByteArray(), quality)
+            if (quality == jpegQuality.current) return null
+        }
+        return null
     }
 
     /** Turns device touch samples into phone input; the cast pipeline is the inverse map. */
@@ -302,37 +326,62 @@ class CastService : Service() {
         if (!injected) Log.i("CastService", "[cast] touch injection unavailable")
     }
 
+    private fun awaitFrame(previousFrameId: Long, heartbeatAtNanos: Long): CapturedFrame? =
+        synchronized(frameAvailable) {
+            while (running) {
+                val frame = latest
+                if (frame != null && frame.id != previousFrameId) return@synchronized frame
+                val waitNanos = heartbeatAtNanos - SystemClock.elapsedRealtimeNanos()
+                if (waitNanos <= 0L) break
+                frameAvailable.wait(waitNanos / 1_000_000L, (waitNanos % 1_000_000L).toInt())
+            }
+            null
+        }
+
+    private fun stopCapture() = synchronized(frameAvailable) {
+        running = false
+        latest = null
+        frameAvailable.notifyAll()
+    }
+
     private fun transmit(host: String) {
         var firstFailure: Exception? = null
         for (attempt in 1..3) {
             if (!running) break
             try {
                 report(if (attempt == 1) STATE_CONNECTING else STATE_RETRYING)
-                socket = CastSocket(host)
-                Log.i("CastService", "[cast] connected attempt=$attempt host=$host")
-                report(STATE_STREAMING)
-                var sequence = 1
-                var sentFrameId = 0L
-                var heartbeatAt = System.currentTimeMillis() + 2_000
-                val metrics = CastSenderMetrics()
-                while (running) {
-                    val frame = latest
-                    if (frame != null && frame.id != sentFrameId) {
+                CastSocket(host).use { connection ->
+                    socket = connection
+                    if (!running) return
+                    Log.i("CastService", "[cast] connected attempt=$attempt host=$host")
+                    report(STATE_STREAMING)
+                    var sequence = 1
+                    var sentFrameId = 0L
+                    var heartbeatAtNanos = SystemClock.elapsedRealtimeNanos() + CAST_HEARTBEAT_INTERVAL_NANOS
+                    val metrics = CastSenderMetrics()
+                    while (running) {
+                        val frame = awaitFrame(sentFrameId, heartbeatAtNanos)
+                        if (!running) return
                         val sentAtNanos = SystemClock.elapsedRealtimeNanos()
-                        socket!!.send(CastProtocol.jpegFrame(sequence, frame.target.rotation, frame.jpeg))
-                        if (sentFrameId == 0L) {
-                            Log.i("CastService", "[cast] first frame sent id=${frame.id} seq=$sequence bytes=${frame.jpeg.size}")
+                        heartbeatAtNanos = sentAtNanos + CAST_HEARTBEAT_INTERVAL_NANOS
+                        if (frame == null) {
+                            connection.sendHeartbeat()
+                            Log.i("CastService", "[cast] heartbeat sent")
+                            continue
                         }
-                        when (val inbound = socket!!.readFrame { handleTouch(it) }) {
+                        val wireBytes = connection.sendJpeg(sequence, frame)
+                        val writtenAtNanos = SystemClock.elapsedRealtimeNanos()
+                        if (sentFrameId == 0L) {
+                            Log.i("CastService", "[cast] first frame sent id=${frame.id} seq=$sequence bytes=${frame.jpeg.size} quality=${frame.quality}")
+                        }
+                        when (val inbound = connection.readFrame { handleTouch(it) }) {
                             is CastInbound.Ack ->
                                 if (inbound.sequence != sequence) {
                                     throw IOException("设备未确认画面 $sequence")
                                 }
                             CastInbound.DeviceExit -> {
                                 Log.i("CastService", "[cast] device ended the cast session")
-                                running = false
-                                socket?.close()
-                                socket = null
+                                stopCapture()
                                 report(STATE_STOPPED)
                                 stopSelf()
                                 return
@@ -342,30 +391,26 @@ class CastService : Service() {
                         metrics.record(
                             frame = frame,
                             previousFrameId = sentFrameId,
+                            wireBytes = wireBytes,
                             sentAtNanos = sentAtNanos,
+                            writtenAtNanos = writtenAtNanos,
                             acknowledgedAtNanos = SystemClock.elapsedRealtimeNanos(),
                         )
                         sentFrameId = frame.id
                         sequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
-                    } else {
-                        if (System.currentTimeMillis() >= heartbeatAt) {
-                            socket!!.send(byteArrayOf(CastProtocol.HEARTBEAT))
-                            Log.i("CastService", "[cast] heartbeat sent")
-                            heartbeatAt = System.currentTimeMillis() + 2_000
-                        }
-                        Thread.sleep(10)
                     }
                 }
                 return
             } catch (e: Exception) {
+                if (!running) break
                 if (firstFailure == null) firstFailure = e
                 Log.e("CastService", "[cast] attempt=$attempt failed", e)
-                socket?.close()
-                socket = null
                 if (attempt < 3 && running) {
                     report(STATE_RETRYING)
                     Thread.sleep(1_000)
                 }
+            } finally {
+                socket = null
             }
         }
         if (running && firstFailure != null) {
@@ -379,7 +424,7 @@ class CastService : Service() {
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATE, state).putExtra(EXTRA_DETAIL, detail))
     }
     override fun onDestroy() {
-        running = false
+        stopCapture()
         socket?.close()
         socket = null
         displayManager?.unregisterDisplayListener(displayListener)
@@ -451,11 +496,53 @@ internal fun captureSizeFor(sourceWidth: Int, sourceHeight: Int, target: CastTar
     return ceil(sourceWidth * scale).toInt() to ceil(sourceHeight * scale).toInt()
 }
 
+internal class CastCaptureCadence(targetFps: Int) {
+    private val periodNanos = 1_000_000_000L / targetFps
+    private val earlyToleranceNanos = minOf(2_000_000L, periodNanos / 8L)
+    private var deadlineNanos: Long? = null
+
+    fun shouldCapture(nowNanos: Long): Boolean {
+        val deadline = deadlineNanos ?: nowNanos
+        if (nowNanos < deadline - earlyToleranceNanos) return false
+        // 沿用定时基准，防止回调抖动累积。阻塞后跳过过期的帧。
+        deadlineNanos = maxOf(deadline + periodNanos, nowNanos + periodNanos / 2L)
+        return true
+    }
+}
+
+internal class CastJpegQuality(private val preferred: Int, private val limit: Int) {
+    var current = preferred
+        private set
+    private var smallFrames = 0
+
+    fun recordSize(bytes: Int): Boolean {
+        if (bytes > limit) {
+            val reduction = maxOf(8, (((bytes - limit).toLong() * 24) / limit).coerceAtMost(100L).toInt())
+            current = (current - reduction).coerceAtLeast(45)
+            smallFrames = 0
+            return false
+        }
+        if (current < preferred && bytes.toLong() * 10 <= limit.toLong() * 7) {
+            if (++smallFrames >= 8) {
+                current = minOf(current + 3, preferred)
+                smallFrames = 0
+            }
+        } else {
+            smallFrames = 0
+        }
+        return true
+    }
+}
+
+private data class EncodedJpeg(val bytes: ByteArray, val quality: Int)
+
 private data class CapturedFrame(
     val id: Long,
     val target: CastTarget,
     val jpeg: ByteArray,
+    val quality: Int,
     val capturedAtNanos: Long,
+    val encodeStartedAtNanos: Long,
     val encodeNanos: Long,
 )
 
@@ -463,7 +550,12 @@ private class CastSenderMetrics {
     private var startedAtNanos = SystemClock.elapsedRealtimeNanos()
     private var sentFrames = 0L
     private var coalescedFrames = 0L
+    private var totalJpegBytes = 0L
+    private var totalWireBytes = 0L
+    private var totalQuality = 0L
+    private var totalCopyScaleNanos = 0L
     private var totalEncodeNanos = 0L
+    private var totalWriteNanos = 0L
     private var totalAckNanos = 0L
     private var totalFrameAgeNanos = 0L
     private var maxFrameAgeNanos = 0L
@@ -471,35 +563,53 @@ private class CastSenderMetrics {
     fun record(
         frame: CapturedFrame,
         previousFrameId: Long,
+        wireBytes: Int,
         sentAtNanos: Long,
+        writtenAtNanos: Long,
         acknowledgedAtNanos: Long,
     ) {
         val ackNanos = (acknowledgedAtNanos - sentAtNanos).coerceAtLeast(0L)
         val frameAgeNanos = (acknowledgedAtNanos - frame.capturedAtNanos).coerceAtLeast(0L)
         ++sentFrames
         coalescedFrames += (frame.id - previousFrameId - 1L).coerceAtLeast(0L)
+        totalJpegBytes += frame.jpeg.size
+        totalWireBytes += wireBytes
+        totalQuality += frame.quality
+        totalCopyScaleNanos += frame.encodeStartedAtNanos - frame.capturedAtNanos
         totalEncodeNanos += frame.encodeNanos.coerceAtLeast(0L)
+        totalWriteNanos += writtenAtNanos - sentAtNanos
         totalAckNanos += ackNanos
         totalFrameAgeNanos += frameAgeNanos
         maxFrameAgeNanos = maxOf(maxFrameAgeNanos, frameAgeNanos)
 
-        if (acknowledgedAtNanos - startedAtNanos < CAST_METRICS_LOG_WINDOW_NANOS) return
+        val elapsedNanos = acknowledgedAtNanos - startedAtNanos
+        if (elapsedNanos < CAST_METRICS_LOG_WINDOW_NANOS) return
+        val elapsedSeconds = elapsedNanos / 1_000_000_000.0
         Log.i(
             "CastService",
-            "[cast] sent=$sentFrames coalesced=$coalescedFrames " +
-                "avg_encode_ms=${totalEncodeNanos.toDouble() / sentFrames / 1_000_000.0} " +
-                "avg_send_ack_ms=${totalAckNanos.toDouble() / sentFrames / 1_000_000.0} " +
-                "avg_ack_age_ms=${totalFrameAgeNanos.toDouble() / sentFrames / 1_000_000.0} " +
+            "[cast] sent=$sentFrames coalesced=$coalescedFrames fps=${sentFrames / elapsedSeconds} " +
+                "wire_kbps=${totalWireBytes * 8.0 / 1_000.0 / elapsedSeconds} " +
+                "avg_bytes=${totalJpegBytes / sentFrames} avg_quality=${totalQuality.toDouble() / sentFrames} " +
+                "avg_copy_scale_ms=${averageMs(totalCopyScaleNanos)} " +
+                "avg_encode_ms=${averageMs(totalEncodeNanos)} avg_write_ms=${averageMs(totalWriteNanos)} " +
+                "avg_send_ack_ms=${averageMs(totalAckNanos)} avg_ack_age_ms=${averageMs(totalFrameAgeNanos)} " +
                 "max_ack_age_ms=${maxFrameAgeNanos.toDouble() / 1_000_000.0}",
         )
         startedAtNanos = acknowledgedAtNanos
         sentFrames = 0L
         coalescedFrames = 0L
+        totalJpegBytes = 0L
+        totalWireBytes = 0L
+        totalQuality = 0L
+        totalCopyScaleNanos = 0L
         totalEncodeNanos = 0L
+        totalWriteNanos = 0L
         totalAckNanos = 0L
         totalFrameAgeNanos = 0L
         maxFrameAgeNanos = 0L
     }
+
+    private fun averageMs(nanos: Long): Double = nanos.toDouble() / sentFrames / 1_000_000.0
 }
 
 private fun Intent.castInfo(): CastInfo? = runCatching {
@@ -516,29 +626,50 @@ private fun Intent.castInfo(): CastInfo? = runCatching {
     )
 }.getOrNull()
 
-private class CastSocket(host: String) {
+private class CastSocket(host: String) : Closeable {
     private val endpoint = URI("http://$host")
-    private val socket = Socket().apply {
-        connect(InetSocketAddress(requireNotNull(endpoint.host), if (endpoint.port >= 0) endpoint.port else 80), 4_000)
-        soTimeout = 4_000
-        tcpNoDelay = true
-    }; private val output = BufferedOutputStream(socket.getOutputStream()); private val input = BufferedInputStream(socket.getInputStream()); private val random = SecureRandom()
+    private val socket = Socket()
+    private val output: OutputStream
+    private val input: BufferedInputStream
+    private val random = SecureRandom()
+    private val packet = ByteArray(CastProtocol.MAX_CLIENT_PACKET_BYTES)
+
     init {
-        val key = Base64.encodeToString(ByteArray(16).also { random.nextBytes(it) }, Base64.NO_WRAP)
-        output.write("GET /cast HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n".toByteArray())
-        output.flush()
-        val response = generateSequence { readLine() }.takeWhile { it.isNotEmpty() }.toList()
-        val status = response.firstOrNull().orEmpty()
-        Log.i("CastService", "[cast] handshake response=${status.ifEmpty { "<empty>" }} headers=${response.size}")
-        check(status.contains(" 101 ")) {
-            if (status.contains(" 404 ")) {
-                "设备固件未启用投屏模块（缺少 /cast），请刷入包含 cast 模块的固件"
-            } else {
-                "WebSocket 握手失败：${status.ifEmpty { "无响应" }}"
+        try {
+            socket.connect(InetSocketAddress(requireNotNull(endpoint.host), if (endpoint.port >= 0) endpoint.port else 80), 4_000)
+            socket.soTimeout = 4_000
+            socket.tcpNoDelay = true
+            output = socket.getOutputStream()
+            input = BufferedInputStream(socket.getInputStream())
+            val key = Base64.encodeToString(ByteArray(16).also { random.nextBytes(it) }, Base64.NO_WRAP)
+            output.write("GET /cast HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n".toByteArray())
+            val response = generateSequence { readLine() }.takeWhile { it.isNotEmpty() }.toList()
+            val status = response.firstOrNull().orEmpty()
+            Log.i("CastService", "[cast] handshake response=${status.ifEmpty { "<empty>" }} headers=${response.size}")
+            check(status.contains(" 101 ")) {
+                if (status.contains(" 404 ")) {
+                    "设备固件未启用投屏模块（缺少 /cast），请刷入包含 cast 模块的固件"
+                } else {
+                    "WebSocket 握手失败：${status.ifEmpty { "无响应" }}"
+                }
             }
+        } catch (error: Exception) {
+            runCatching { socket.close() }
+            throw error
         }
     }
-    fun send(payload: ByteArray) { val mask = ByteArray(4).also { random.nextBytes(it) }; output.write(0x82); output.write(CastProtocol.maskedPayloadLength(payload.size)); output.write(mask); for (index in payload.indices) payload[index] = (payload[index].toInt() xor mask[index % 4].toInt()).toByte(); output.write(payload); output.flush() }
+
+    fun sendJpeg(sequence: Int, frame: CapturedFrame): Int {
+        val length = CastProtocol.writeMaskedJpeg(packet, random.nextInt(), sequence, frame.target.rotation, frame.jpeg)
+        output.write(packet, 0, length)
+        return length
+    }
+
+    fun sendHeartbeat() {
+        val length = CastProtocol.writeMaskedHeartbeat(packet, random.nextInt())
+        output.write(packet, 0, length)
+    }
+
     /** Reads until the next ACK or device exit, dispatching interleaved input events. */
     fun readFrame(onTouch: (TouchEvent) -> Unit): CastInbound? {
         while (true) {
@@ -589,5 +720,5 @@ private class CastSocket(host: String) {
         return if (value > Int.MAX_VALUE) -1 else value.toInt()
     }
     private fun readLine(): String { val bytes = ArrayList<Byte>(); while (true) { val value = input.read(); if (value < 0 || value == '\n'.code) return bytes.toByteArray().toString(Charsets.ISO_8859_1).trimEnd('\r'); bytes += value.toByte() } }
-    fun close() { socket.close() }
+    override fun close() { socket.close() }
 }

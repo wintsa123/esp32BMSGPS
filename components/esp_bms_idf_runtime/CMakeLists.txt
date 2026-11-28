@@ -53,6 +53,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "${ESP_BMS_PROFILE_GENERATED_DIR}"
     REQUIRES ${ESP_BMS_RUNTIME_REQUIRES}
+    PRIV_REQUIRES lwip
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE

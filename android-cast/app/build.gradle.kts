@@ -21,7 +21,7 @@ require(listOf(defaultAmapJsKey, defaultAmapSecurityCode).all { it.isEmpty() || 
 }
 
 android { namespace = "com.fuckingbms.cast"; compileSdk = 35
-    defaultConfig { applicationId = "com.fuckingbms.cast"; minSdk = 29; targetSdk = 35; versionCode = 10; versionName = "0.4.6"; testInstrumentationRunner = "com.fuckingbms.cast.CompanionInstrumentedChecks" }
+    defaultConfig { applicationId = "com.fuckingbms.cast"; minSdk = 29; targetSdk = 35; versionCode = 11; versionName = "0.4.7"; testInstrumentationRunner = "com.fuckingbms.cast.CompanionInstrumentedChecks" }
     buildFeatures { buildConfig = true }
     defaultConfig { buildConfigField("String", "DEFAULT_TIANDITU_KEY", "\"$defaultTiandituKey\"") }
     defaultConfig {

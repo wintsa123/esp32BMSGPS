@@ -22,6 +22,19 @@ class CastWebSocketContractTest(unittest.TestCase):
         self.assertNotIn("if (req->method == HTTP_GET)", handler)
         self.assertIn("httpd_ws_recv_frame(req, &frame, 0)", handler)
 
+    def test_cast_socket_disables_nagle_before_frames_are_sent(self):
+        source = RUNTIME.read_text(encoding="utf-8")
+        connected = re.search(
+            r"esp_bms_idf_runtime_http_cast_connected\([^;]*?\)\s*\{(.*?)\n\}",
+            source,
+            re.S,
+        )
+        self.assertIsNotNone(connected)
+        body = connected.group(1)
+        self.assertIn("TCP_NODELAY", body)
+        self.assertIn("setsockopt", body)
+        self.assertLess(body.index("setsockopt"), body.index("runtime->cast_httpd"))
+
 
 if __name__ == "__main__":
     unittest.main()

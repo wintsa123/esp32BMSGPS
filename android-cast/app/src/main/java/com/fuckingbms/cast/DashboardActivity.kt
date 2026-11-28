@@ -340,9 +340,22 @@ class DashboardActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun openCompanion(page: String, language: String) = runOnUiThread {
-            if (page !in listOf("music","navigation","settings")) return@runOnUiThread
-            startActivity(Intent(this@DashboardActivity,CompanionActivity::class.java).putExtra("page",page).putExtra("language",language))
+        @JavascriptInterface fun openCompanion(page: String, language: String) =
+            launchCompanion(page, language)
+
+        @JavascriptInterface fun openCompanionThemed(page: String, language: String, dark: Boolean, colorsJson: String) =
+            launchCompanion(page, language, dark, colorsJson)
+
+        private fun launchCompanion(page: String, language: String, dark: Boolean? = null, colorsJson: String? = null) = runOnUiThread {
+            if (isFinishing || isDestroyed || page !in listOf("music", "navigation", "settings")) return@runOnUiThread
+            startActivity(Intent(this@DashboardActivity, CompanionActivity::class.java).apply {
+                putExtra("page", page)
+                putExtra("language", language)
+                if (dark != null) putExtra(CompanionTheme.EXTRA_DARK, dark)
+                if (colorsJson != null && colorsJson.length <= CompanionTheme.MAX_COLORS_LENGTH) {
+                    putExtra(CompanionTheme.EXTRA_COLORS, colorsJson)
+                }
+            })
         }
 
         @JavascriptInterface fun request(id: String, method: String, path: String, body: String, host: String) {
@@ -419,7 +432,18 @@ class DashboardActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        web.evaluateJavascript("""(() => { if (!document.querySelector('.dashboard-sheet.show')) return false; document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true})); return true; })()""") { handled ->
+        web.evaluateJavascript("""
+            (() => {
+                if (document.querySelector('.dashboard-sheet.show')) {
+                    document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+                    return true;
+                }
+                const back = document.querySelector('.feature-page [data-feature-back]');
+                if (!back) return false;
+                back.click();
+                return true;
+            })()
+        """.trimIndent()) { handled ->
             if (handled != "true") { if (web.canGoBack()) web.goBack() else finish() }
         }
     }

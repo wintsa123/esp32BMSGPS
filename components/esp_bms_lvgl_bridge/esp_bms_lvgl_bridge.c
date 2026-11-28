@@ -1847,6 +1847,42 @@ static bool IRAM_ATTR i80_color_trans_done(esp_lcd_panel_io_handle_t panel_io,
     return adapter_yield || (need_yield == pdTRUE);
 }
 
+static esp_err_t i80_wait_for_transfers(uint32_t max_pending)
+{
+    if (i80_trans_pending() <= max_pending) {
+        return ESP_OK;
+    }
+
+    ESP_RETURN_ON_FALSE(s_i80_trans_done_sem, ESP_ERR_INVALID_STATE, TAG,
+                        "I80 completion semaphore is unavailable");
+    TickType_t remaining = pdMS_TO_TICKS(I80_TRANS_DONE_WAIT_MS);
+    TimeOut_t timeout;
+    vTaskSetTimeOutState(&timeout);
+    while (i80_trans_pending() > max_pending) {
+        /* 二值信号量仅负责唤醒，缓冲区必须等对应的 DMA 完成后才能复用。 */
+        if (xTaskCheckForTimeOut(&timeout, &remaining) == pdTRUE ||
+            xSemaphoreTake(s_i80_trans_done_sem, remaining) != pdTRUE) {
+            return i80_trans_pending() <= max_pending ? ESP_OK : ESP_ERR_TIMEOUT;
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t i80_submit_bitmap(esp_lcd_panel_handle_t panel,
+                                   int x_start, int y_start, int x_end, int y_end,
+                                   const void *pixels)
+{
+    /* DMA 有可能先于提交函数返回而完成，必须在提交前登记。 */
+    i80_trans_started();
+    const esp_err_t ret = esp_lcd_panel_draw_bitmap(panel, x_start, y_start, x_end, y_end, pixels);
+    if (ret != ESP_OK) {
+        portENTER_CRITICAL(&s_i80_trans_lock);
+        --s_i80_trans_in_flight;
+        portEXIT_CRITICAL(&s_i80_trans_lock);
+    }
+    return ret;
+}
+
 /**
  * Custom draw bitmap callback for 16-bit I80 panels.
  * ESP32-S3 I80 DMA sends low-address byte on D[15:8] (big-endian wire order),
@@ -1867,22 +1903,10 @@ static esp_err_t i80_draw_bitmap_swap(lv_display_t *disp,
     ESP_RETURN_ON_FALSE(s_i80_draw_buffer[0] && transfer_bytes <= s_i80_draw_buffer_bytes,
                         ESP_ERR_INVALID_SIZE, TAG, "I80 draw area exceeds DMA buffer");
 
-    /* The partial path always uses bounce buffer 0, so it must wait for the previous
-     * transfer to release it. Without that wait the memcpy below can overwrite rows
-     * the panel is still shifting out, which shows up as a torn or shifted picture. */
-    if (i80_trans_pending() > 0U && s_i80_trans_done_sem &&
-        xSemaphoreTake(s_i80_trans_done_sem, pdMS_TO_TICKS(I80_TRANS_DONE_WAIT_MS)) != pdTRUE) {
-        ESP_LOGW(TAG, "I80 transfer did not finish within %u ms", (unsigned)I80_TRANS_DONE_WAIT_MS);
-    }
-
+    ESP_RETURN_ON_ERROR(i80_wait_for_transfers(0U), TAG, "I80 draw buffer is busy");
     memcpy(s_i80_draw_buffer[0], color_map, transfer_bytes);
     lv_draw_sw_rgb565_swap(s_i80_draw_buffer[0], pixel_count);
-    const esp_err_t ret =
-        esp_lcd_panel_draw_bitmap(panel, x_start, y_start, x_end, y_end, s_i80_draw_buffer[0]);
-    if (ret == ESP_OK) {
-        i80_trans_started();
-    }
-    return ret;
+    return i80_submit_bitmap(panel, x_start, y_start, x_end, y_end, s_i80_draw_buffer[0]);
 }
 
 /**
@@ -1914,40 +1938,30 @@ static esp_err_t i80_draw_bitmap_full_frame(lv_display_t *disp,
                             row_bytes <= s_i80_draw_buffer_bytes,
                         ESP_ERR_INVALID_SIZE, TAG, "I80 draw row exceeds DMA buffer");
     const int chunk_rows = (int)(s_i80_draw_buffer_bytes / row_bytes);
-    const uint8_t *src = (const uint8_t *)color_map;
-    int chunk = 0;
+    const uint32_t buffer_count = s_i80_draw_buffer[1] ? I80_BOUNCE_BUFFER_COUNT : 1U;
+    const uint8_t *src = color_map;
+    uint32_t buffer_index = 0U;
 
     /* The previous frame's tail may still be on the bus, and it holds the bounce
      * buffers this call is about to rotate. Drain it before reusing them. */
-    while (i80_trans_pending() > 0U) {
-        if (!s_i80_trans_done_sem ||
-            xSemaphoreTake(s_i80_trans_done_sem, pdMS_TO_TICKS(I80_TRANS_DONE_WAIT_MS)) != pdTRUE) {
-            ESP_LOGW(TAG, "I80 transfer did not finish within %u ms", (unsigned)I80_TRANS_DONE_WAIT_MS);
-            break;
-        }
-    }
+    ESP_RETURN_ON_ERROR(i80_wait_for_transfers(0U), TAG, "previous I80 draw is busy");
 
-    for (int y = y_start; y < y_end; y += chunk_rows, chunk++) {
+    for (int y = y_start; y < y_end; y += chunk_rows) {
         const int rows = (y_end - y) < chunk_rows ? (y_end - y) : chunk_rows;
         const size_t chunk_bytes = row_bytes * (size_t)rows;
-        void *const dst = s_i80_draw_buffer[chunk % I80_BOUNCE_BUFFER_COUNT];
+        void *const dst = s_i80_draw_buffer[buffer_index];
 
-        /* Rotate the buffers: this one was used two chunks ago, so its transfer is
-         * the oldest one still in flight. Waiting here lets the copy of chunk N+1
-         * overlap the DMA of chunk N. */
-        if (chunk >= I80_BOUNCE_BUFFER_COUNT && s_i80_trans_done_sem &&
-            xSemaphoreTake(s_i80_trans_done_sem, pdMS_TO_TICKS(I80_TRANS_DONE_WAIT_MS)) != pdTRUE) {
-            ESP_LOGW(TAG, "I80 transfer did not finish within %u ms", (unsigned)I80_TRANS_DONE_WAIT_MS);
-        }
+        /* DMA completes in order. With two buffers, prepare the next chunk
+         * while the newest transfer is still reading the other buffer. */
+        ESP_RETURN_ON_ERROR(i80_wait_for_transfers(buffer_count - 1U), TAG,
+                            "I80 draw buffer is busy");
 
         memcpy(dst, src, chunk_bytes);
         lv_draw_sw_rgb565_swap(dst, (uint32_t)rows * (uint32_t)(x_end - x_start));
-        const esp_err_t ret = esp_lcd_panel_draw_bitmap(panel, x_start, y, x_end, y + rows, dst);
-        if (ret != ESP_OK) {
-            return ret;
-        }
-        i80_trans_started();
+        ESP_RETURN_ON_ERROR(i80_submit_bitmap(panel, x_start, y, x_end, y + rows, dst), TAG,
+                            "submit I80 draw chunk failed");
         src += chunk_bytes;
+        buffer_index = (buffer_index + 1U) % buffer_count;
     }
     return ESP_OK;
 }
@@ -2301,6 +2315,22 @@ void esp_bms_lvgl_bridge_unlock(void)
     esp_lv_adapter_unlock();
 }
 
+static esp_err_t present_cast_strips(uint16_t width, uint16_t height)
+{
+    const size_t row_bytes = (size_t)width * sizeof(uint16_t);
+    for (uint16_t y = 0U; y < height; y = (uint16_t)(y + CAST_PRESENT_STRIP_ROWS)) {
+        const uint16_t end_y = y + CAST_PRESENT_STRIP_ROWS < height ?
+                                   (uint16_t)(y + CAST_PRESENT_STRIP_ROWS) : height;
+        const esp_err_t ret = esp_lv_adapter_dummy_draw_blit(s_display, 0, y, width, end_y,
+                                                            s_cast_frame_buffer + y * row_bytes,
+                                                            true);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+    }
+    return ESP_OK;
+}
+
 static uint32_t cast_elapsed_us(int64_t started_us)
 {
     const int64_t elapsed_us = esp_timer_get_time() - started_us;
@@ -2398,33 +2428,22 @@ esp_err_t esp_bms_lvgl_bridge_present_jpeg(uint32_t sequence,
                             lv_display_get_vertical_resolution(s_display) == expected_height,
                         ESP_ERR_INVALID_SIZE, TAG, "cast JPEG display dimensions changed");
 
-    uint16_t strip_rows = CAST_PRESENT_STRIP_ROWS;
+    esp_err_t present_result;
 #if ESP_BMS_PROFILE_PANEL_ST7796
-    if (s_i80_draw_buffer_bytes > 0U) {
-        const size_t capacity_rows = s_i80_draw_buffer_bytes /
-                                     ((size_t)expected_width * sizeof(uint16_t));
-        ESP_RETURN_ON_FALSE(capacity_rows > 0U, ESP_ERR_INVALID_SIZE, TAG,
-                            "I80 cast strip buffer is too small");
-        if (capacity_rows < strip_rows) {
-            strip_rows = (uint16_t)capacity_rows;
+    if (s_i80_draw_buffer[0]) {
+        /* 复用 I80 的双缓冲连续提交整帧，等最后一块显示完才确认该帧。 */
+        present_result = i80_draw_bitmap_full_frame(s_display, s_panel, 0, 0,
+                                                     expected_width, expected_height,
+                                                     s_cast_frame_buffer, NULL);
+        if (present_result == ESP_OK) {
+            present_result = i80_wait_for_transfers(0U);
         }
-    }
+    } else
 #endif
-    for (uint16_t y = 0U; y < expected_height; y = (uint16_t)(y + strip_rows)) {
-        const uint16_t height = (uint16_t)((expected_height - y) < strip_rows
-                                               ? (expected_height - y)
-                                               : strip_rows);
-        ESP_RETURN_ON_ERROR(
-            esp_lv_adapter_dummy_draw_blit(s_display,
-                                           0,
-                                           y,
-                                           expected_width,
-                                           y + height,
-                                           s_cast_frame_buffer + (size_t)y * expected_width * sizeof(uint16_t),
-                                           true),
-            TAG,
-            "present cast JPEG strip failed");
+    {
+        present_result = present_cast_strips(expected_width, expected_height);
     }
+    ESP_RETURN_ON_ERROR(present_result, TAG, "present cast JPEG failed");
     if (metrics) {
         metrics->present_us = cast_elapsed_us(present_started_us);
     }

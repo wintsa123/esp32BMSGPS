@@ -22,6 +22,15 @@ class CompanionInstrumentedChecks : Instrumentation() {
     private var checkName: String? = null
     override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); checkName=arguments?.getString("check"); start() }
     override fun onStart() {
+        if (checkName == "themed-pages") {
+            try {
+                CompanionPageChecks.run(this)
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "Dashboard light, dark and legacy companion entry points passed\n") })
+            } catch (error: Throwable) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", error.stackTraceToString()) })
+            }
+            return
+        }
         if (checkName == "connected-media") {
             try {
                 checkConnectedMedia()

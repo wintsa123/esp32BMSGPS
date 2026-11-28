@@ -164,9 +164,10 @@ class CastTouchContractTest(unittest.TestCase):
     def test_bridge_waits_for_i80_dma_before_reusing_the_draw_buffer(self):
         source = BRIDGE_C.read_text(encoding="utf-8")
         draw = function_body(source, "i80_draw_bitmap_swap")
-        self.assertIn("s_i80_trans_done_sem", draw)
-        self.assertIn("xSemaphoreTake", draw)
-        self.assertIn("s_i80_trans_in_flight", draw)
+        self.assertLess(draw.index("i80_wait_for_transfers(0U)"), draw.index("memcpy("))
+        wait = function_body(source, "i80_wait_for_transfers")
+        self.assertIn("i80_trans_pending()", wait)
+        self.assertIn("xSemaphoreTake(s_i80_trans_done_sem", wait)
         hook = function_body(source, "i80_color_trans_done")
         self.assertIn("xSemaphoreGiveFromISR", hook)
         # The adapter's own bookkeeping must survive the hook replacement.
