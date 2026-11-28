@@ -10,7 +10,9 @@ window._AMapSecurityConfig = {serviceHost: window.location.origin + "/_AMapServi
 "use strict";
 let sdkPromise;
 let activeRequest = null;
+let activeSuggestion = null;
 window.cancelRiding = () => { activeRequest = null; };
+window.cancelSuggestions = () => { activeSuggestion = null; };
 
 function coordinate(point) {
     const pair = Array.isArray(point) ? point : [point.getLng(), point.getLat()];
@@ -19,6 +21,65 @@ function coordinate(point) {
     }
     return pair.map(value => Number(value.toFixed(6)));
 }
+
+function loadAMap() {
+    if (!sdkPromise) {
+        if (typeof AMapLoader === "undefined") throw new Error("高德脚本未加载，请检查手机网络后重试");
+        sdkPromise = fetch("/_AMapService/config", {cache: "no-store", signal: AbortSignal.timeout(10000)})
+            .then(response => {
+                if (!response.ok) throw new Error("导航服务暂时不可用，请稍后重试");
+                return response.json();
+            })
+            .then(({key}) => {
+                if (typeof key !== "string" || !/^[a-f0-9]{32}$/i.test(key)) throw new Error("导航服务配置暂时不可用");
+                return AMapLoader.load({key, version: "2.0", plugins: ["AMap.Riding", "AMap.Geocoder"]});
+            })
+            .catch(error => { sdkPromise = null; throw error; });
+    }
+    return sdkPromise;
+}
+
+window.suggestDestinations = async function(request) {
+    activeSuggestion = request.id;
+    const current = () => activeSuggestion === request.id;
+    const reply = data => {
+        if (!current()) return;
+        activeSuggestion = null;
+        BmsRiding.completeSuggestions(request.id, JSON.stringify(data));
+    };
+    try {
+        const AMap = await loadAMap();
+        if (!current()) return;
+        if (typeof AMap.AutoComplete !== "function") {
+            await new Promise(resolve => AMap.plugin("AMap.AutoComplete", resolve));
+        }
+        if (!current()) return;
+        new AMap.AutoComplete({datatype: "poi"}).search(request.query, (status, result) => {
+            if (!current()) return;
+            if (status === "no_data") { reply({tips: []}); return; }
+            if (status !== "complete") { reply({}); return; }
+            const tips = [];
+            const text = value => typeof value === "string" ? value.slice(0, 160) : "";
+            for (const tip of Array.isArray(result?.tips) ? result.tips : []) {
+                if (!tip || !text(tip.name) || !tip.location) continue;
+                try {
+                    let point = tip.location;
+                    if (typeof point === "string") {
+                        const pair = point.split(",");
+                        if (pair.length !== 2 || pair.some(value => value.trim() === "")) continue;
+                        point = pair.map(Number);
+                    }
+                    tips.push({name: text(tip.name), district: text(tip.district), address: text(tip.address),
+                        point: coordinate(point)});
+                } catch (_) { /* 忽略没有有效坐标的提示 */ }
+                if (tips.length >= 10) break;
+            }
+            reply({tips});
+        });
+    } catch (_) {
+        reply({});
+    }
+};
 
 window.planRiding = async function(request) {
     activeRequest = request.id;
@@ -30,20 +91,7 @@ window.planRiding = async function(request) {
         }
     };
     try {
-        if (!sdkPromise) {
-            if (typeof AMapLoader === "undefined") throw new Error("高德脚本未加载，请检查手机网络后重试");
-            sdkPromise = fetch("/_AMapService/config", {cache: "no-store", signal: AbortSignal.timeout(10000)})
-                .then(response => {
-                    if (!response.ok) throw new Error("导航服务暂时不可用，请稍后重试");
-                    return response.json();
-                })
-                .then(({key}) => {
-                    if (typeof key !== "string" || !/^[a-f0-9]{32}$/i.test(key)) throw new Error("导航服务配置暂时不可用");
-                    return AMapLoader.load({key, version: "2.0", plugins: ["AMap.Riding", "AMap.Geocoder"]});
-                })
-                .catch(error => { sdkPromise = null; throw error; });
-        }
-        const AMap = await sdkPromise;
+        const AMap = await loadAMap();
         if (!current()) return;
         if (typeof AMap.Riding !== "function" || typeof AMap.Geocoder !== "function") throw new Error("高德骑行组件加载失败，请检查手机网络后重试");
         let destination = request.destination;

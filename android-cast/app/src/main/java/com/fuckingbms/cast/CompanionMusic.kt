@@ -11,6 +11,8 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -31,7 +33,7 @@ internal object CompanionMusic {
         val token: MediaSession.Token?,
         val title: String,
         val artist: String,
-        val lyrics: String
+        val lyrics: List<Lyrics.PublishedText>
     )
 
     private data class Session(
@@ -42,14 +44,52 @@ internal object CompanionMusic {
         val artist: String
     )
 
+    private data class PublishedTrack(val title: String, val artist: String, val sources: List<Lyrics.PublishedText>)
+
+    // Android 未定义标准歌词键。仅兼容发布者明确写入歌词的现有扩展键。
     private val lyricKeys = listOf("android.media.metadata.LYRICS", "android.media.metadata.LYRIC", "android.lyrics", "lyrics", "lyric")
+    private const val FLYME_LYRIC_FLAGS = 0x1000000 or 0x2000000
+    private const val MEDIA_CHANGE_DELAY_MS = 75L
     private val notices = linkedMapOf<String, Notice>()
     @Volatile private var controller: MediaController? = null
     private var localTrack = State()
-    private var cachedRaw = ""
-    private var cachedLines = emptyList<Lyrics.Line>()
+    private var publishedTrack: PublishedTrack? = null
+    private var publishedLyrics: Lyrics.Published? = null
     private var localLines = emptyList<Lyrics.Line>()
     @Volatile var state = State(); private set
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val dispatchMediaChange = Runnable { onMediaChanged?.invoke() }
+    private var observedController: MediaController? = null
+    private val controllerCallback by lazy {
+        object : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) = signalMediaChange()
+            override fun onPlaybackStateChanged(state: PlaybackState?) = signalMediaChange()
+            override fun onSessionDestroyed() = signalMediaChange()
+        }
+    }
+
+    // 主线程注册及移除。仅通知外部重新读取，避免在系统回调中刷新或传输。
+    var onMediaChanged: (() -> Unit)? = null
+        set(listener) {
+            field = listener
+            if (listener == null) mainHandler.removeCallbacks(dispatchMediaChange)
+            observeController(controller)
+        }
+
+    private fun observeController(current: MediaController?) {
+        val target = current.takeIf { onMediaChanged != null }
+        if (target?.sessionToken == observedController?.sessionToken) return
+        observedController?.unregisterCallback(controllerCallback)
+        observedController = target
+        target?.registerCallback(controllerCallback, mainHandler)
+    }
+
+    private fun signalMediaChange() {
+        if (onMediaChanged != null && !mainHandler.hasCallbacks(dispatchMediaChange)) {
+            mainHandler.postDelayed(dispatchMediaChange, MEDIA_CHANGE_DELAY_MS)
+        }
+    }
 
     fun hasAccess(context: Context): Boolean = context.getSystemService(NotificationManager::class.java)
         .isNotificationListenerAccessGranted(ComponentName(context, CompanionNotificationListener::class.java))
@@ -59,6 +99,7 @@ internal object CompanionMusic {
         if (track.title.isBlank() || track.title != title) return
         localTrack = track
         localLines = Lyrics.parse(text)
+        signalMediaChange()
     }
 
     fun refresh(context: Context): State {
@@ -68,6 +109,7 @@ internal object CompanionMusic {
         } catch (_: SecurityException) {
             if (!hasAccess(context)) {
                 controller = null
+                observeController(null)
                 replaceNotices(emptyArray())
                 return State().also { state = it }
             }
@@ -84,11 +126,12 @@ internal object CompanionMusic {
         val candidates = (sessions + notified).mapNotNull { media ->
             runCatching {
                 val metadata = media.metadata
-                val notice = snapshot.firstOrNull { it.token == media.sessionToken && it.packageName == media.packageName }
+                val mediaNotices = snapshot.filter { it.token == media.sessionToken && it.packageName == media.packageName }
                 val title = metadata?.text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-                val matchingNotice = notice?.takeIf { title == null || it.title == title }
+                    ?: mediaNotices.firstOrNull { it.title.isNotBlank() }?.title.orEmpty()
                 val artist = metadata?.text(MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-                Session(media, metadata, media.playbackState, title ?: notice?.title.orEmpty(), artist ?: matchingNotice?.artist.orEmpty())
+                    ?: mediaNotices.firstOrNull { it.title == title && it.artist.isNotBlank() }?.artist.orEmpty()
+                Session(media, metadata, media.playbackState, title, artist)
             }.getOrNull()
         }
         val previous = controller?.sessionToken
@@ -98,6 +141,7 @@ internal object CompanionMusic {
             ?: candidates.firstOrNull { it.title.isNotBlank() && it.controller.sessionToken == previous }
             ?: candidates.firstOrNull { it.title.isNotBlank() } ?: candidates.firstOrNull()
         controller = chosen?.controller
+        observeController(controller)
         if (chosen == null) return State().also { state = it }
 
         val title = chosen.title.take(200)
@@ -115,22 +159,41 @@ internal object CompanionMusic {
             ((SystemClock.elapsedRealtime() - chosen.playback.lastPositionUpdateTime).coerceAtLeast(0) * chosen.playback.playbackSpeed).toLong()
         } else 0L
         val position = (basePosition + elapsed).coerceAtLeast(0)
-        val raw = (chosen.metadata?.text(*lyricKeys.toTypedArray()) ?: snapshot.firstOrNull {
-            it.packageName == packageName && (it.token == null || it.token == chosen.controller.sessionToken) &&
-                it.title == chosen.title && it.lyrics.isNotBlank()
-        }?.lyrics).orEmpty().take(200000)
-        if (raw != cachedRaw) {
-            cachedRaw = raw
-            cachedLines = Lyrics.parse(raw)
-        }
         val hasLocalLyrics = title.isNotBlank() && title == localTrack.title && artist == localTrack.artist && packageName == localTrack.packageName
         val line = when {
             title.isBlank() -> ""
             hasLocalLyrics -> Lyrics.current(localLines, position)
-            cachedLines.isNotEmpty() -> Lyrics.current(cachedLines, position)
-            else -> raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(200)
+            else -> readPublishedLyrics(chosen, snapshot, candidates)?.at(position).orEmpty()
         }
         return State(title, artist, line, playback, packageName, position).also { state = it }
+    }
+
+    private fun readPublishedLyrics(chosen: Session, snapshot: List<Notice>, candidates: List<Session>): Lyrics.Published? {
+        val token = chosen.controller.sessionToken
+        val packageName = chosen.controller.packageName
+        val sources = buildList {
+            val metadata = chosen.metadata
+            if (metadata != null) {
+                for (key in lyricKeys) metadata.text(key)?.let { add(Lyrics.PublishedText(it.take(Lyrics.MAX_TEXT_LENGTH))) }
+            }
+            // 无令牌的独立 LRC 通知需要同播放器的媒体通知确认曲名，且独立通知必须同时或更晚发布。
+            val relatedMedia = snapshot.indexOfFirst {
+                it.packageName == packageName && it.token == token && it.title == chosen.title &&
+                    (it.artist.isBlank() || chosen.artist.isBlank() || it.artist == chosen.artist)
+            }
+            val uniqueTrack = candidates.count { it.controller.packageName == packageName && it.title == chosen.title } == 1
+            for ((index, notice) in snapshot.withIndex()) {
+                if (notice.lyrics.isEmpty() || notice.packageName != packageName || notice.title != chosen.title) continue
+                if (notice.artist.isNotBlank() && chosen.artist.isNotBlank() && notice.artist != chosen.artist) continue
+                if (notice.token == token || (notice.token == null && uniqueTrack && relatedMedia >= index)) addAll(notice.lyrics)
+            }
+        }
+        val track = PublishedTrack(chosen.title, chosen.artist, sources)
+        if (track != publishedTrack) {
+            publishedTrack = track
+            publishedLyrics = sources.firstNotNullOfOrNull { Lyrics.published(it, track.title, track.artist) }
+        }
+        return publishedLyrics
     }
 
     fun control(action: String) {
@@ -154,25 +217,43 @@ internal object CompanionMusic {
 
     private fun Bundle.text(key: String): String? = getCharSequence(key)?.toString()?.trim()?.takeIf(String::isNotBlank)
 
+    // Flyme 开放文档 239 定义 Ticker 歌词。只在媒体会话令牌和曲名同样匹配时使用。
+    internal fun flymeLyric(hasMediaSession: Boolean, flags: Int, tickerText: CharSequence?): String? =
+        if (hasMediaSession && flags and FLYME_LYRIC_FLAGS == FLYME_LYRIC_FLAGS) {
+            tickerText?.take(200)?.toString()?.trim()?.takeIf(String::isNotBlank)
+        } else null
+
     private fun readNotice(notification: StatusBarNotification): Notice? = runCatching {
         val extras = notification.notification.extras ?: return null
         @Suppress("DEPRECATION")
         val token = if (Build.VERSION.SDK_INT >= 33) extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
             else extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)
-        // 普通通知正文不能当作歌词，只有媒体会话能提供标题与歌手的后备来源。
-        val lyrics = lyricKeys.firstNotNullOfOrNull { key -> extras.text(key) }.orEmpty().take(200000)
-        if (token == null && lyrics.isBlank()) return null
+        val lyrics = buildList {
+            for (key in lyricKeys) {
+                extras.text(key)?.let { add(Lyrics.PublishedText(it.take(Lyrics.MAX_TEXT_LENGTH), allowCurrentLine = token != null)) }
+            }
+            flymeLyric(token != null, notification.notification.flags, notification.notification.tickerText)
+                ?.let { add(Lyrics.PublishedText(it)) }
+        }
+        if (token == null && lyrics.isEmpty()) return null
         val title = (extras.text(Notification.EXTRA_TITLE) ?: extras.text(Notification.EXTRA_TITLE_BIG)).orEmpty()
-        val artist = if (token != null) extras.text(Notification.EXTRA_TEXT).orEmpty() else ""
+        val artist = (extras.text(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: if (token != null) extras.text(Notification.EXTRA_TEXT) else null).orEmpty()
         Notice(notification.packageName, token, title, artist, lyrics)
     }.getOrNull()
 
     fun notice(notification: StatusBarNotification, removed: Boolean = false) {
         val value = if (removed) null else readNotice(notification)
-        synchronized(notices) {
+        val previous = synchronized(notices) {
+            val existing = notices[notification.key]
+            if (existing == value) return
             notices.remove(notification.key)
             if (value != null) notices[notification.key] = value
+            existing
         }
+        val current = controller
+        if (current == null || previous?.packageName == current.packageName || value?.packageName == current.packageName ||
+            previous?.token != null || value?.token != null) signalMediaChange()
     }
 
     fun replaceNotices(active: Array<out StatusBarNotification>) {
@@ -180,9 +261,11 @@ internal object CompanionMusic {
             readNotice(notification)?.let { notification.key to it }
         }
         synchronized(notices) {
+            if (notices.entries.map { it.key to it.value } == snapshot) return
             notices.clear()
             notices.putAll(snapshot)
         }
+        signalMediaChange()
     }
 }
 

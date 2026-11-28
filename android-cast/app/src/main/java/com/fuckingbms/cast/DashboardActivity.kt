@@ -44,7 +44,8 @@ class DashboardActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var content: FrameLayout
     private lateinit var ble: DeviceBleSession
-    private val requests = Executors.newSingleThreadExecutor()
+    private val bleRequests = Executors.newSingleThreadExecutor()
+    private val wifiRequests = Executors.newSingleThreadExecutor()
     private var chooser: ValueCallback<Array<Uri>>? = null
     @Volatile private var blePermissionStatus: DeviceBleStatus? = null
     @Volatile private var castStatus = JSONObject().put("state", CastService.currentState).toString()
@@ -288,8 +289,20 @@ class DashboardActivity : Activity() {
                 val result = runCatching {
                     val release = UpdateApi.checkApkUpdate(selected) ?: error("无可用安装包")
                     if (release.versionCode <= packageManager.getPackageInfo(packageName, 0).longVersionCode) null
-                    else File(File(cacheDir, "update").apply { mkdirs() }, "update.apk").also { apk ->
-                        UpdateApi.downloadFile(release.url, apk) {}
+                    else File(File(cacheDir, "update").apply { mkdirs() }, "update-${release.versionCode}.apk").also { apk ->
+                        try {
+                            UpdateApi.downloadFile(release.url, apk) {}
+                            UpdateApi.verifyApkDownload(release, apk)
+                            val archive = packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+                            check(archive?.packageName == packageName &&
+                                archive.longVersionCode == release.versionCode.toLong() &&
+                                archive.versionName == release.versionName) {
+                                "安装包版本与更新清单不一致，请重试或切换下载源"
+                            }
+                        } catch (error: Exception) {
+                            apk.delete()
+                            throw error
+                        }
                     }
                 }
                 runOnUiThread {
@@ -399,7 +412,11 @@ class DashboardActivity : Activity() {
             })
         }
 
+        @JavascriptInterface fun getRememberedWifiHost(): String =
+            CompanionService.rememberedWifiHost(this@DashboardActivity).orEmpty()
+
         @JavascriptInterface fun request(id: String, method: String, path: String, body: String, host: String) {
+            val requests = if (host == "ble") bleRequests else wifiRequests
             requests.execute {
                 val reply = runCatching {
                     require(id.length <= 100 && method in listOf("GET", "POST") && DashboardPolicy.apiPath(path))
@@ -409,8 +426,9 @@ class DashboardActivity : Activity() {
                     val result = transport.request(method, path, if (body.isBlank()) null else JSONObject(body))
                     val value = runCatching { JSONTokener(result).nextValue() }.getOrDefault(result)
                     if (localHost != null && method == "GET" && path == "/api/status" &&
-                        value is JSONObject && value.has("version") && value.has("setup_ap_enabled")) {
-                        CompanionService.rememberWifiDevice(this@DashboardActivity,localHost)
+                        value is JSONObject && (value.opt("version") as? String)?.isNotBlank() == true &&
+                        value.opt("setup_ap_enabled") is Boolean) {
+                        CompanionService.rememberWifiDevice(this@DashboardActivity, localHost)
                         runOnUiThread {
                             if (!isDestroyed && !CompanionService.isRunning()) CompanionService.startWhenAllowed(this@DashboardActivity)
                         }
@@ -506,7 +524,8 @@ class DashboardActivity : Activity() {
         unregisterReceiver(castReceiver)
         chooser?.onReceiveValue(null)
         CompanionLink.remove(this)
-        requests.shutdownNow()
+        bleRequests.shutdownNow()
+        wifiRequests.shutdownNow()
         web.removeJavascriptInterface("BmsNative")
         web.destroy()
         val previous = release

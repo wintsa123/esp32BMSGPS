@@ -32,6 +32,7 @@ class CompanionService : Service(), LocationListener {
     private var retryWifiAt = 0L
     private var width = 0; private var height = 0; private var musicHeight = 0
     private var sentMusic: CompanionMusic.State? = null
+    private var lastMusicMetrics = 0L
     private val automaticMusic = CompanionAutoMusic()
     private var lastPing = 0L; private var lastReconnect = 0L
     private var lastInfo = 0L; private var displaySlot = -1; private var displayBootId = 0L
@@ -56,7 +57,8 @@ class CompanionService : Service(), LocationListener {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
             NotificationChannel("companion","音乐与导航",NotificationManager.IMPORTANCE_LOW))
         foreground(false)
-        handler.post(tick)
+        CompanionMusic.onMediaChanged = ::wakeSync
+        wakeSync()
     }
 
     private fun foreground(navigating: Boolean) {
@@ -75,14 +77,24 @@ class CompanionService : Service(), LocationListener {
         when (intent?.action) {
             "STOP" -> { prefs.edit().putBoolean("enabled",false).apply(); stopSelf(); return START_NOT_STICKY }
             "NAV_STOP" -> stopNavigation()
-            "NAV_START" -> startNavigation(intent.getStringExtra("destination").orEmpty())
+            "NAV_START" -> startNavigation(intent.getStringExtra("destination").orEmpty(), NavigationDestination.gcjPoint(
+                intent.getDoubleExtra(NavigationDestination.EXTRA_LONGITUDE, Double.NaN),
+                intent.getDoubleExtra(NavigationDestination.EXTRA_LATITUDE, Double.NaN),
+            ))
         }
         return START_STICKY
+    }
+
+    private fun wakeSync() {
+        if (!running) return
+        handler.removeCallbacks(tick)
+        handler.post(tick)
     }
 
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
+            handler.removeCallbacks(this)
             val now = SystemClock.elapsedRealtime()
             if (!ble.connected && ble.state != DeviceBleState.CONNECTING && ble.state != DeviceBleState.SCANNING && now-lastReconnect > 15000) {
                 lastReconnect=now
@@ -93,16 +105,22 @@ class CompanionService : Service(), LocationListener {
                 progress=progress?.copy(reliable=false,offRoute=false)
                 navigationStatus="GPS 信号中断，等待可靠定位"
             }
-            CompanionMusic.refresh(this@CompanionService)
+            val media = CompanionMusic.refresh(this@CompanionService).copy(positionMs = 0)
             val host = rememberedWifiHost(this@CompanionService)
             if ((ble.connected || host != null || (previewVisible && navigator != null)) && sending.compareAndSet(false,true)) {
                 val epoch = generation.get()
                 frames.execute {
                     try { syncDisplay(host,now,epoch) }
-                    finally { sending.set(false) }
+                    finally {
+                        sending.set(false)
+                        if (running && CompanionMusic.state.copy(positionMs = 0) != media) {
+                            handler.post { wakeSync() }
+                        }
+                    }
                 }
             }
-            handler.postDelayed(this,600)
+            // 平稳播放时仍要用播放进度推进带时间轴的歌词。
+            handler.postDelayed(this, if (media.playback == CompanionMusic.Playback.PLAYING) 200L else 600L)
         }
     }
 
@@ -173,12 +191,25 @@ class CompanionService : Service(), LocationListener {
             val music = CompanionMusic.state.copy(positionMs=0)
             if (transport != null && displaySlot == 0 && music != sentMusic && !cancelled()) {
                 if (music.title.isBlank()) transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",0))
-                else CompanionFrame.music(width,musicHeight,music).let { image ->
+                else {
+                    val overBle = transport === ble
+                    val started = SystemClock.elapsedRealtime()
+                    val image = CompanionFrame.music(width, musicHeight, music, overBle)
                     try {
-                        CompanionFrame.send(transport, 0, image, { cancelled() || displaySlot != 0 },
-                            ::pollDuringFrame, musicPlayback = music.playback)
-                        if (BuildConfig.DEBUG) android.util.Log.d("CompanionSync",
-                            "Music frame accepted via ${if (transport === ble) "BLE" else "Wi-Fi"}: ${music.playback}, lyric=${music.line.isNotBlank()}")
+                        val bytes = CompanionFrame.send(transport, 0, image, {
+                            val latest = CompanionMusic.state
+                            // 换歌或改变播放状态时取消旧帧。歌词换行时允许发送完成，避免连续取消。
+                            cancelled() || displaySlot != 0 || latest.title != music.title ||
+                                latest.artist != music.artist || latest.packageName != music.packageName ||
+                                latest.playback != music.playback
+                        }, ::pollDuringFrame, musicPlayback = music.playback)
+                        val finished = SystemClock.elapsedRealtime()
+                        if (lastMusicMetrics == 0L || finished - lastMusicMetrics >= 5000 || sentMusic?.playback != music.playback) {
+                            lastMusicMetrics = finished
+                            android.util.Log.i("CompanionSync", "Music frame ${if (overBle) "BLE" else "Wi-Fi"}: " +
+                                "${image.width}x${image.height}, rle_bytes=$bytes, send_ms=${finished - started}, " +
+                                "playback=${music.playback}, lyric=${music.line.isNotBlank()}")
+                        }
                     } finally { image.recycle() }
                 }
                 sentMusic=music
@@ -248,7 +279,7 @@ class CompanionService : Service(), LocationListener {
         width=w; height=h; musicHeight=frameHeight
     }
 
-    private fun startNavigation(query: String) {
+    private fun startNavigation(query: String, selectedPoint: NavPoint?) {
         if (query.isBlank() || routing) return
         generation.incrementAndGet(); clearNavigation.set(true); navigator=null; progress=null; preview=null
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
@@ -261,7 +292,7 @@ class CompanionService : Service(), LocationListener {
                 runCatching { locations.getLastKnownLocation(it) }.getOrNull()
             }.filter { SystemClock.elapsedRealtimeNanos()-it.elapsedRealtimeNanos < 60_000_000_000L }.maxByOrNull { it.elapsedRealtimeNanos }
         } catch (_: Exception) { navigationStatus="定位不可用，请开启系统定位"; return }
-        destinationName=query.take(160); target=null; waitingForRouteFix=true
+        destinationName=query.take(160); target=selectedPoint; waitingForRouteFix=true
         navigationStatus="等待 GPS 定位，随后请求一次路线"
         val gps = location
         if (gps != null && gps.accuracy <= 40) { waitingForRouteFix=false; requestRoute(gps,false) }
@@ -324,6 +355,7 @@ class CompanionService : Service(), LocationListener {
     }
 
     override fun onDestroy() {
+        CompanionMusic.onMediaChanged = null
         running=false; generation.incrementAndGet(); handler.removeCallbacksAndMessages(null)
         locations.removeUpdates(this); CompanionLink.remove(this); active=null
         frames.execute {
@@ -342,7 +374,7 @@ class CompanionService : Service(), LocationListener {
         @Volatile private var active: CompanionService? = null
         @Volatile var linkStatus="等待设备连接"; private set
         @Volatile var navigationStatus="导航未开始"; private set
-        private fun rememberedWifiHost(context: Context): String? =
+        internal fun rememberedWifiHost(context: Context): String? =
             context.getSharedPreferences("companion",MODE_PRIVATE).getString("wifi_host",null)
 
         fun rememberWifiDevice(context: Context, host: String) {

@@ -52,7 +52,7 @@ data class CastInfo(
             (it.width == physicalWidth && it.height == physicalHeight) ||
                 (it.width == physicalHeight && it.height == physicalWidth)
         })
-        require(orientations.distinctBy { Triple(it.rotation, it.width, it.height) }.size == orientations.size)
+        require(orientations.all { it.landscape == (it.rotation % 2 == 1) })
     }
 
     val width: Int get() = orientations.first().width
@@ -73,11 +73,10 @@ data class CastInfo(
     internal fun mediaTarget(panel: CastTarget): CastTarget =
         if (sendWindow > 1) panel.pipelineTarget() else panel
 
-    fun targetFor(sourceWidth: Int, sourceHeight: Int): CastTarget {
-        require(sourceWidth > 0 && sourceHeight > 0)
-        val wantsLandscape = sourceWidth > sourceHeight
-        return orientations.firstOrNull { it.landscape == wantsLandscape }
-            ?: error("设备没有匹配当前手机方向的投屏尺寸")
+    internal fun targetForPanelRotation(rotation: Int): CastTarget {
+        require(rotation in 0..3)
+        // 固件只公布横、竖两组尺寸，反向共用同组尺寸，帧头保留实际方向。
+        return orientations.first { it.rotation % 2 == rotation % 2 }.copy(rotation = rotation)
     }
 
     internal fun bridgeCapabilities(): String = JSONObject()
@@ -175,5 +174,14 @@ internal data class CastOptions(
 internal data class CastProfile(val captureFps: Int, val mediaTargets: List<CastTarget>, val targetKbps: Int) {
     val averageFrameBytes: Int? get() = targetKbps.takeIf { it > 0 }?.let { it * 1_000 / (8 * captureFps) }
 
-    fun mediaTarget(panel: CastTarget): CastTarget = mediaTargets.first { it.landscape == panel.landscape }
+    fun mediaTarget(panel: CastTarget): CastTarget =
+        mediaTargets.first { it.landscape == panel.landscape }.copy(rotation = panel.rotation)
+}
+
+internal fun parseCastPanelRotation(config: String): Int = when (JSONObject(config).optString("display_rotation")) {
+    "portrait" -> 0
+    "landscape" -> 1
+    "inverted_portrait" -> 2
+    "inverted_landscape" -> 3
+    else -> error("设备未返回有效的屏幕方向")
 }

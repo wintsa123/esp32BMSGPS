@@ -11,7 +11,43 @@ import java.io.ByteArrayInputStream
 import java.io.FilterInputStream
 import java.util.concurrent.CancellationException
 
-/** JS API owns authentication and routing; the service consumes a bounded, validated route result. */
+internal data class NavigationDestination(val name: String, val point: NavPoint? = null) {
+    companion object {
+        const val EXTRA_LONGITUDE = "destination.longitude"
+        const val EXTRA_LATITUDE = "destination.latitude"
+
+        fun gcjPoint(lon: Double, lat: Double): NavPoint? =
+            if (lon in -180.0..180.0 && lat in -85.0..85.0) NavPoint(lat, lon) else null
+    }
+}
+
+internal data class DestinationSuggestion(val destination: NavigationDestination, val detail: String) {
+    companion object {
+        fun parse(payload: String): List<DestinationSuggestion> {
+            require(payload.length <= 16_000)
+            val tips = JSONObject(payload).getJSONArray("tips")
+            val seen = mutableSetOf<NavigationDestination>()
+            return buildList {
+                for (i in 0 until tips.length()) {
+                    val tip = tips.optJSONObject(i) ?: continue
+                    fun field(key: String) = (tip.opt(key) as? String)?.trim()?.take(160).orEmpty()
+                    val name = field("name")
+                    if (name.isEmpty()) continue
+                    val coordinates = tip.optJSONArray("point") ?: continue
+                    if (coordinates.length() != 2) continue
+                    val point = NavigationDestination.gcjPoint(coordinates.optDouble(0), coordinates.optDouble(1)) ?: continue
+                    val destination = NavigationDestination(name, point)
+                    if (!seen.add(destination)) continue
+                    val detail = listOf(field("district"), field("address")).filter(String::isNotBlank).distinct().joinToString(" ")
+                    add(DestinationSuggestion(destination, detail))
+                    if (size == 4) break
+                }
+            }
+        }
+    }
+}
+
+/** JS API owns authentication and routing; native callers consume validated routes and suggestions. */
 internal class CompanionRiding(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var web: WebView? = null
@@ -19,6 +55,15 @@ internal class CompanionRiding(private val context: Context) {
     private var serial = 0L
     private var closed = false
     private var pending: Request? = null
+    private var pendingSuggestions: SuggestionRequest? = null
+    private data class SuggestionRequest(val id: String, val data: JSONObject,
+        val callback: (List<DestinationSuggestion>?) -> Unit, var sent: Boolean = false)
+    private val suggestionTimeout = Runnable {
+        if (pending == null) {
+            web?.destroy(); web = null; ready = false
+        }
+        finishSuggestions(null)
+    }
     private data class Request(val id: String, val name: String, val data: JSONObject,
         val callback: (Result<Pair<NavPoint,NavRoute>>) -> Unit, var sent: Boolean = false)
     private val timeout = Runnable { finish(Result.failure(IllegalStateException("骑行规划超时，请检查手机网络后重试"))) }
@@ -36,6 +81,30 @@ internal class CompanionRiding(private val context: Context) {
         handler.postDelayed(timeout,60000)
         runCatching { if (web == null) createWebView(); dispatch() }
             .onFailure { finish(Result.failure(IllegalStateException("无法启动骑行规划，请检查系统 WebView"))) }
+    }
+
+    fun suggest(query: String, callback: (List<DestinationSuggestion>?) -> Unit) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        check(!closed)
+        cancelSuggestions()
+        val id = (++serial).toString()
+        pendingSuggestions = SuggestionRequest(id, JSONObject().put("id", id).put("query", query), callback)
+        handler.postDelayed(suggestionTimeout, 20_000)
+        runCatching { if (web == null) createWebView(); dispatch() }
+            .onFailure { finishSuggestions(null) }
+    }
+
+    fun cancelSuggestions() {
+        val sent = pendingSuggestions?.sent == true
+        pendingSuggestions = null
+        handler.removeCallbacks(suggestionTimeout)
+        if (sent) web?.evaluateJavascript("window.cancelSuggestions();", null)
+    }
+
+    private fun finishSuggestions(results: List<DestinationSuggestion>?) {
+        val request = pendingSuggestions ?: return
+        cancelSuggestions()
+        request.callback(results)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -62,12 +131,16 @@ internal class CompanionRiding(private val context: Context) {
                     if (request.isForMainFrame || request.method != "GET" || !trustedResource(request.url.toString())) return unavailable()
                     return resource(request,userAgent)
                 }
-                override fun onPageFinished(view: WebView, url: String) { if (url == PAGE) { ready=true; dispatch() } }
+                override fun onPageFinished(view: WebView, url: String) { if (view === web && url == PAGE) { ready=true; dispatch() } }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                    if (request.isForMainFrame) finish(Result.failure(IllegalStateException("骑行规划页面加载失败")))
+                    if (!request.isForMainFrame || view !== web) return
+                    if (pending == null) { web = null; ready = false; view.destroy() }
+                    finish(Result.failure(IllegalStateException("骑行规划页面加载失败")))
+                    finishSuggestions(null)
                 }
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     ready=false; web=null; view.destroy()
+                    finishSuggestions(null)
                     finish(Result.failure(IllegalStateException("系统 WebView 已退出，请重试骑行规划")))
                     return true
                 }
@@ -103,13 +176,25 @@ internal class CompanionRiding(private val context: Context) {
     }
 
     private fun dispatch() {
-        val request=pending ?: return
-        if (!ready || request.sent) return
-        request.sent=true
-        web?.evaluateJavascript("window.planRiding(${request.data});",null)
+        if (!ready) return
+        pending?.takeUnless { it.sent }?.let {
+            it.sent = true
+            web?.evaluateJavascript("window.planRiding(${it.data});", null)
+        }
+        pendingSuggestions?.takeUnless { it.sent }?.let {
+            it.sent = true
+            web?.evaluateJavascript("window.suggestDestinations(${it.data});", null)
+        }
     }
 
     private inner class Bridge {
+        @JavascriptInterface fun completeSuggestions(id: String, payload: String) {
+            handler.post {
+                if (pendingSuggestions?.id != id) return@post
+                finishSuggestions(runCatching { DestinationSuggestion.parse(payload) }.getOrNull())
+            }
+        }
+
         @JavascriptInterface fun complete(id: String, payload: String) {
             handler.post {
                 val request=pending ?: return@post
@@ -137,7 +222,7 @@ internal class CompanionRiding(private val context: Context) {
     }
 
     fun cancel() { finish(Result.failure(CancellationException("骑行规划已取消"))) }
-    fun close() { closed=true; cancel(); web?.destroy(); web=null; ready=false }
+    fun close() { closed=true; cancelSuggestions(); cancel(); web?.destroy(); web=null; ready=false }
 
     companion object {
         const val ORIGIN = "https://fuckbms.com"

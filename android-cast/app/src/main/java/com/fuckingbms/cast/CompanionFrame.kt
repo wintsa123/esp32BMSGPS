@@ -56,7 +56,8 @@ internal object CompanionFrame {
         cancelled: () -> Boolean,
         betweenChunks: () -> Unit = {},
         musicPlayback: CompanionMusic.Playback? = null
-    ) {
+    ): Int {
+        if (cancelled()) throw Cancelled()
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         val encoded = encode(pixels)
@@ -81,12 +82,17 @@ internal object CompanionFrame {
             }
         }
         post("commit", commit)
+        return encoded.size
     }
 
-    fun music(width: Int, height: Int, music: CompanionMusic.State): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    fun music(width: Int, height: Int, music: CompanionMusic.State, overBle: Boolean = false): Bitmap {
+        // 面板会缩放到音乐区。蓝牙发送较小的图，文字仍按面板尺寸布局。
+        val rasterWidth = if (overBle) (width * 3 / 8 * 2).coerceAtLeast(2) else width
+        val rasterHeight = if (overBle) (height * 3 / 4).coerceAtLeast(1) else height
+        val bitmap = Bitmap.createBitmap(rasterWidth, rasterHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(palette[0])
+        canvas.scale(rasterWidth.toFloat() / width, rasterHeight.toFloat() / height)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
         fun text(value: String, y: Float, size: Float, color: Int) {
             p.textSize = size; p.color = color

@@ -3,7 +3,8 @@
 
 Writes:
   vercel/public/apk/latest.json          - APK release manifest (version from build.gradle.kts)
-  vercel/public/apk/两轮智控.apk          - APK binary
+  vercel/public/apk/two-wheel-control-<versionCode>.apk - versioned APK
+  vercel/public/apk/两轮智控.apk          - browser download alias
   vercel/public/firmware/firmware.json   - online firmware manifest
   vercel/public/firmware/<profile>.bin   - firmware binaries
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -67,22 +69,32 @@ def publish_apk(apk_path: Path, dry_run: bool) -> dict[str, object]:
     if not apk_path.is_file():
         fail(f"missing APK: {apk_path}")
     version_code, version_name = read_gradle_version()
+    versioned_apk = APK_DIR / f"two-wheel-control-{version_code}.apk"
+    with apk_path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
     manifest = {
         "versionCode": version_code,
         "versionName": version_name,
-        "url": f"/apk/{APK_FILE_NAME}",
+        "url": f"/apk/{versioned_apk.name}",
         "size": apk_path.stat().st_size,
+        "sha256": digest,
         "note": "最新版本，建议升级",
         "publishedAt": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
     }
     if dry_run:
-        print(f"[dry-run] APK: {apk_path} -> {APK_DIR / APK_FILE_NAME}")
+        print(f"[dry-run] APK: {apk_path} -> {versioned_apk}")
         print(f"[dry-run] manifest: {json.dumps(manifest, ensure_ascii=False)}")
         return manifest
     APK_DIR.mkdir(parents=True, exist_ok=True)
+    if versioned_apk.exists():
+        with versioned_apk.open("rb") as existing:
+            if hashlib.file_digest(existing, "sha256").hexdigest() != digest:
+                fail(f"versioned APK already exists with different content: {versioned_apk}")
+    else:
+        shutil.copyfile(apk_path, versioned_apk)
     shutil.copyfile(apk_path, APK_DIR / APK_FILE_NAME)
     _write_json(APK_DIR / "latest.json", manifest)
-    print(f"APK published: {APK_DIR / APK_FILE_NAME} (version {version_name}, code {version_code})")
+    print(f"APK published: {versioned_apk} (version {version_name}, code {version_code})")
     return manifest
 
 

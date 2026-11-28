@@ -16,7 +16,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -47,7 +50,9 @@ class CompanionActivity : Activity() {
     private var playbackButton: Button? = null
     private var navigation: TextView? = null
     private var preview: ImageView? = null
-    private var pendingDestination: String? = null
+    private var pendingDestination: NavigationDestination? = null
+    private var destinationRiding: CompanionRiding? = null
+    private var clearDestinationSuggestions: (() -> Unit)? = null
     private fun t(zh: String, en: String) = if (english) en else zh
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
@@ -236,7 +241,7 @@ class CompanionActivity : Activity() {
         }
         card().apply {
             addView(label(t("歌词来源", "Lyrics"), 18))
-            paragraph(t("使用播放器共享的歌词，也可为当前歌曲导入 LRC 时间轴。", "Use lyrics shared by your player or import a timed LRC file for the current song."))
+            paragraph(t("播放器通过 Android 媒体会话或媒体通知共享歌词时，会自动同步。播放器未共享时，可为当前歌曲导入 LRC。", "Lyrics sync automatically when the player shares them through Android media sessions or media notifications. You can import LRC for the current song as a fallback."))
             action(t("为当前歌曲导入 LRC", "Import LRC for this song")) {
                 if (CompanionMusic.state.title.isBlank()) {
                     Toast.makeText(this@CompanionActivity, t("请先播放一首歌", "Play a song first"), Toast.LENGTH_SHORT).show()
@@ -249,16 +254,91 @@ class CompanionActivity : Activity() {
 
     private fun showNavigation() {
         card().apply {
-            val destination = input(t("目的地地址 / 高德经纬度", "Destination address / Amap lon,lat"), prefs.getString("destination", "").orEmpty())
+            val savedName = prefs.getString("destination", "").orEmpty()
+            val savedPoint = prefs.getString("destination_gcj", null)?.split(',')?.takeIf { it.size == 2 }?.let {
+                NavigationDestination.gcjPoint(it[0].toDoubleOrNull() ?: Double.NaN, it[1].toDoubleOrNull() ?: Double.NaN)
+            }
+            var selected = savedPoint?.let { NavigationDestination(savedName, it) }
+            val destination = input(t("目的地地址 / 高德经纬度", "Destination address / Amap lon,lat"), savedName)
             destination.imeOptions = EditorInfo.IME_ACTION_GO
+            val suggestions = LinearLayout(this@CompanionActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(theme.inset, 12)
+                visibility = View.GONE
+            }
+            addView(suggestions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            val suggestionStatus = label("", 13, theme.muted).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                visibility = View.GONE
+            }
+            addView(suggestionStatus)
+            fun showSuggestionStatus(message: String) {
+                suggestionStatus.text = message
+                suggestionStatus.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
+            }
+            var debounce: Runnable? = null
+            fun clearSuggestions() {
+                debounce?.let(handler::removeCallbacks)
+                debounce = null
+                destinationRiding?.cancelSuggestions()
+                suggestions.removeAllViews()
+                suggestions.visibility = View.GONE
+                showSuggestionStatus("")
+            }
+            clearDestinationSuggestions = ::clearSuggestions
+            val coordinates = Regex("[+-]?\\d+(?:\\.\\d+)?\\s*[,，]\\s*[+-]?\\d+(?:\\.\\d+)?")
+            destination.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(text: Editable?) {
+                    val query = text.toString().trim()
+                    clearSuggestions()
+                    if (selected?.name == query) return
+                    selected = null
+                    if (query.length !in 2..160 || coordinates.matches(query)) return
+                    debounce = Runnable {
+                        showSuggestionStatus(t("正在查找地点…", "Finding places…"))
+                        val riding = destinationRiding ?: CompanionRiding(this@CompanionActivity).also { destinationRiding = it }
+                        riding.suggest(query) { results ->
+                            if (results.isNullOrEmpty()) {
+                                showSuggestionStatus(if (results == null)
+                                    t("暂时无法获取候选，可直接开始导航。", "Suggestions unavailable. You can still start navigation.")
+                                else t("未找到候选地点。", "No matching places."))
+                                return@suggest
+                            }
+                            showSuggestionStatus("")
+                            results.forEach { suggestion ->
+                                val choice = suggestion.destination
+                                val title = listOf(choice.name, suggestion.detail).filter(String::isNotEmpty).joinToString("\n")
+                                suggestions.addView(button(title, textOnly = true) {
+                                    selected = choice
+                                    destination.setText(choice.name)
+                                    destination.setSelection(choice.name.length)
+                                    destination.error = null
+                                }.apply {
+                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                    maxLines = 2
+                                    ellipsize = TextUtils.TruncateAt.END
+                                }, LinearLayout.LayoutParams(-1, -2))
+                            }
+                            suggestions.visibility = View.VISIBLE
+                        }
+                    }.also { handler.postDelayed(it, 350) }
+                }
+            })
             fun go() {
                 val query = destination.text.toString().trim()
                 if (query.isBlank()) {
                     destination.error = t("请输入目的地", "Enter a destination")
                     return
                 }
-                pendingDestination = query
-                prefs.edit().putString("destination", query).apply()
+                clearSuggestions()
+                val directQuery = if (coordinates.matches(query)) query.replace('，', ',') else query
+                val chosen = selected?.takeIf { it.name == query } ?: NavigationDestination(directQuery)
+                pendingDestination = chosen
+                prefs.edit().putString("destination", query)
+                    .putString("destination_gcj", chosen.point?.let { "${it.lon},${it.lat}" }).apply()
                 beginNavigation()
             }
             destination.setOnEditorActionListener { _, action, _ ->
@@ -323,7 +403,13 @@ class CompanionActivity : Activity() {
         }
         val destination=pendingDestination ?: return
         pendingDestination=null; prefs.edit().putBoolean("enabled",true).apply()
-        startForegroundService(Intent(this,CompanionService::class.java).setAction("NAV_START").putExtra("destination",destination))
+        startForegroundService(Intent(this, CompanionService::class.java).setAction("NAV_START").apply {
+            putExtra("destination", destination.name)
+            destination.point?.let {
+                putExtra(NavigationDestination.EXTRA_LONGITUDE, it.lon)
+                putExtra(NavigationDestination.EXTRA_LATITUDE, it.lat)
+            }
+        })
     }
     private val refresh=object : Runnable { override fun run() { update(); handler.postDelayed(this,1000) } }
     private fun update() {
@@ -366,9 +452,18 @@ class CompanionActivity : Activity() {
 
     override fun onPause() {
         handler.removeCallbacks(refresh)
-        if (page == "navigation") CompanionService.previewVisible = false
+        if (page == "navigation") {
+            CompanionService.previewVisible = false
+            clearDestinationSuggestions?.invoke()
+        }
         super.onPause()
     }
+
+    override fun onDestroy() {
+        destinationRiding?.close()
+        super.onDestroy()
+    }
+
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
         if (code == 82) {
