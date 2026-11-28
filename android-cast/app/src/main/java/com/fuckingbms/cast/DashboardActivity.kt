@@ -316,7 +316,7 @@ class DashboardActivity : Activity() {
             val panel = if (contextJson.length <= 1024) {
                 runCatching { JSONObject(contextJson) }.getOrDefault(JSONObject())
             } else JSONObject()
-            runCatching { DiagnosticLogs.create(this@DashboardActivity, panel) }
+            runCatching { DiagnosticLogs.create(this@DashboardActivity, panel, ble.status.state) }
                 .also { report ->
                     runOnUiThread {
                         if (isDestroyed || isFinishing) return@runOnUiThread
@@ -431,6 +431,14 @@ class DashboardActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!connectionSettingsOpen && DeviceBleSession.hasPermissions(this)) {
+            blePermissionStatus = null
+            // 进程重启后，仪表盘可独立恢复之前建立过的控制连接。
+            if (ble.state == DeviceBleState.DISCONNECTED || ble.state == DeviceBleState.ERROR) {
+                getSharedPreferences("ble", MODE_PRIVATE).getString("last_mac", null)
+                    ?.takeIf { it.isNotBlank() }?.let(ble::connect)
+            }
+        }
         CompanionService.startWhenAllowed(this)
         if (intent?.data == null && !connectionSettingsOpen && !projectionRequestOpen) {
             CompanionPermissionGuide.maybeShow(this)

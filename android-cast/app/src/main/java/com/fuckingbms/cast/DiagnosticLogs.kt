@@ -1,7 +1,9 @@
 package com.fuckingbms.cast
 
 import android.app.Activity
+import android.bluetooth.BluetoothManager
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import org.json.JSONObject
@@ -25,7 +27,7 @@ internal object DiagnosticLogs {
         return File(root, name).canonicalFile.takeIf { it.parentFile == root && it.isFile }
     }
 
-    fun create(activity: Activity, panel: JSONObject): File {
+    fun create(activity: Activity, panel: JSONObject, bleState: DeviceBleState): File {
         val now = Instant.now()
         val root = directory(activity).apply { mkdirs() }
         val file = File(root, "bms-diagnostics-${timestamp.format(now)}.txt")
@@ -40,7 +42,23 @@ internal object DiagnosticLogs {
             report.appendLine("Panel transport: ${panel.optString("transport").takeIf { it in listOf("http", "ble") } ?: "unavailable"}")
             report.appendLine("Panel connected: ${panel.optBoolean("connected")}")
             if (panel.opt("hotspot") is Boolean) report.appendLine("Panel hotspot: ${panel.optBoolean("hotspot")}")
+            val blePermission = DeviceBleSession.hasPermissions(activity)
+            val adapterEnabled = if (blePermission) runCatching {
+                activity.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled
+            }.getOrNull() else null
+            val savedPanel = !activity.getSharedPreferences("ble", Context.MODE_PRIVATE)
+                .getString("last_mac", null).isNullOrBlank()
+            report.appendLine("Native panel Bluetooth: ${bleState.name}")
+            report.appendLine("Bluetooth permission granted: $blePermission")
+            report.appendLine("Bluetooth adapter enabled: ${adapterEnabled ?: "unavailable"}")
+            report.appendLine("Saved panel Bluetooth: $savedPanel")
             report.appendLine("Cast state: ${CastService.currentState}")
+            val bleEvents = DiagnosticBleTrace.snapshot()
+            if (bleEvents.isNotEmpty()) {
+                report.appendLine()
+                report.appendLine("Recent native panel Bluetooth states (UTC)")
+                for ((time, state) in bleEvents) report.appendLine("$time ${state.name}")
+            }
             report.appendLine()
             report.appendLine("Recent app logs")
             val count = runCatching {

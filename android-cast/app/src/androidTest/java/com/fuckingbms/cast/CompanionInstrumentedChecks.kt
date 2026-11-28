@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadata
@@ -22,6 +23,15 @@ class CompanionInstrumentedChecks : Instrumentation() {
     private var checkName: String? = null
     override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); checkName=arguments?.getString("check"); start() }
     override fun onStart() {
+        if (checkName == "ble-restore") {
+            try {
+                checkDashboardBleRestore()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "Dashboard BLE restoration and redacted state export passed with companion sync disabled\n") })
+            } catch (error: Throwable) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", error.stackTraceToString()) })
+            }
+            return
+        }
         if (checkName == "themed-pages") {
             try {
                 CompanionPageChecks.run(this)
@@ -96,6 +106,54 @@ class CompanionInstrumentedChecks : Instrumentation() {
         } catch (e: Throwable) {
             finish(Activity.RESULT_CANCELED,Bundle().apply { putString("stream",e.stackTraceToString()) })
         } finally { runOnMainSync { session?.release() } }
+    }
+
+    private fun checkDashboardBleRestore() {
+        check(DeviceBleSession.hasPermissions(targetContext)) { "Grant runtime BLE permissions before this check" }
+        val companion = targetContext.getSharedPreferences("companion", Context.MODE_PRIVATE)
+        val ble = targetContext.getSharedPreferences("ble", Context.MODE_PRIVATE)
+        val previousEnabled = companion.getBoolean("enabled", true).takeIf { companion.contains("enabled") }
+        val previousAddress = ble.getString("last_mac", null)
+        val testAddress = "02:1A:3B:4C:5D:GG"
+        companion.edit().putBoolean("enabled", false).commit()
+        try {
+            fun assertDashboardState(expected: DeviceBleState, inspect: (Activity) -> Unit = {}) {
+                val dashboard = startActivitySync(Intent(targetContext, DashboardActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                try {
+                    waitForIdleSync()
+                    lateinit var state: DeviceBleState
+                    runOnMainSync { state = CompanionLink.session(targetContext).state }
+                    check(!CompanionService.isRunning()) { "Companion sync should remain stopped" }
+                    check(state == expected) { "Expected dashboard BLE $expected, got $state" }
+                    inspect(dashboard)
+                } finally {
+                    runOnMainSync { dashboard.finish() }
+                    waitForIdleSync()
+                }
+            }
+            ble.edit().remove("last_mac").commit()
+            assertDashboardState(DeviceBleState.DISCONNECTED)
+            // A malformed saved address fails synchronously without any radio scan or GATT request.
+            ble.edit().putString("last_mac", testAddress).commit()
+            assertDashboardState(DeviceBleState.ERROR) { dashboard ->
+                val panel = JSONObject().put("transport", "http").put("connected", false)
+                val report = DiagnosticLogs.create(dashboard, panel, DeviceBleState.ERROR)
+                check(DiagnosticLogs.resolve(dashboard, report.name) == report.canonicalFile) { "Report is outside the diagnostic cache" }
+                val lines = report.readLines()
+                check("Native panel Bluetooth: ERROR" in lines) { "Native BLE state missing from report" }
+                check("Saved panel Bluetooth: true" in lines) { "Saved BLE state missing from report" }
+                val history = lines.dropWhile { it != "Recent native panel Bluetooth states (UTC)" }.drop(1)
+                    .takeWhile { it.isNotBlank() }
+                check(history.any { it.endsWith(" ERROR") }) { "BLE transition history missing from report" }
+                check(lines.none { it.contains(testAddress, ignoreCase = true) }) { "Report exposed the test address" }
+            }
+        } finally {
+            ble.edit().putString("last_mac", previousAddress).commit()
+            companion.edit().apply {
+                if (previousEnabled == null) remove("enabled") else putBoolean("enabled", previousEnabled)
+            }.commit()
+        }
     }
 
     private fun checkConnectedMedia() {

@@ -11,6 +11,7 @@ internal object CompanionLink {
         session?.let { return it }
         val app = context.applicationContext
         return DeviceBleSession(app) { state, detail ->
+            DiagnosticBleTrace.record(state)
             if (state == DeviceBleState.CONNECTED) session?.connectedAddress?.let {
                 app.getSharedPreferences("ble", Context.MODE_PRIVATE).edit().putString("last_mac", it).apply()
             }
