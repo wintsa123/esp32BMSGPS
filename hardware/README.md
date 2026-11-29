@@ -2,7 +2,7 @@
 
 | 版本 | 外形 | 制造文件 |
 | --- | --- | --- |
-| [混合三拼 · 两块 Mini ＋ 一块长板](2026-11-29-panel-3up-breakaway/README.md) | 整拼 157.65 × 97.00 mm | [三拼 Gerber](2026-11-29-panel-3up-breakaway/Gerber-BMS-GPS-3up-breakaway-20261129.zip) · [双面预览](../preview/pcb-mixed-3up-breakaway-20261129.png) |
+| [Mini 上下两拼 · 可切断连接桥](2026-11-29-panel-2up-breakaway/README.md) | 整拼 78.75 × 97.00 mm，单板 78.75 × 47.50 mm | [两拼 Gerber](2026-11-29-panel-2up-breakaway/Gerber-BMS-GPS-2up-breakaway-20261129.zip) · [双面预览](../preview/pcb-mini-2up-breakaway-20261129.png) |
 | [Mini 上下两拼 · FPC1 装配微调](2026-11-27-panel-2up-fpc1-fit/README.md) | 整拼 78.75 × 97.00 mm，单板 78.75 × 47.50 mm | [两拼 Gerber](2026-11-27-panel-2up-fpc1-fit/Gerber-BMS-GPS-mini-2up-fpc1-fit-20261127.zip) · [双面预览](../preview/pcb-mini-2up-fpc1-fit-20261127.png) |
 | [76.5 × 96.0 mm 长板 · 小 FPC 开口加宽](2026-11-14-fpc2-wider-opening/README.md) | 单板 76.5 × 96.0 mm | [长板 Gerber](2026-11-14-fpc2-wider-opening/Gerber-fpc2-wider-opening-20261114.zip) · [整板预览](../preview/pcb-fpc2-wider-physical-20261114.png) · [BOM](2026-11-14-fpc2-wider-opening/BOM.md) |
 

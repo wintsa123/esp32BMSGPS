@@ -1,0 +1,42 @@
+{
+  "panel_mm": [
+    78.75,
+    97.0
+  ],
+  "panel_copies": [
+    "Mini",
+    "Mini"
+  ],
+  "components": 74,
+  "pads": 426,
+  "drc_issues": 0,
+  "grooves_mm": {
+    "mini_to_mini": 2.0,
+    "slot_end_radius": 0.8
+  },
+  "breakaway_tabs_mm": 4,
+  "bridge_sections": [
+    {
+      "x_mm": 12,
+      "top_ground_trace_width_mm": 0
+    },
+    {
+      "x_mm": 62,
+      "top_ground_trace_width_mm": 0.25
+    }
+  ],
+  "before_separation": {
+    "net_count": 101,
+    "assigned_pads": 394,
+    "open_nets": {},
+    "short_nets": [],
+    "missing_pads": []
+  },
+  "after_simulated_separation": {
+    "net_count": 102,
+    "assigned_pads": 394,
+    "open_nets": {},
+    "short_nets": [],
+    "missing_pads": []
+  }
+}
