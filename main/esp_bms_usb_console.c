@@ -1,30 +1,67 @@
 #include "esp_bms_usb_console.h"
+#include "esp_bms_reset_log.h"
 #include "sdkconfig.h"
+
+#if CONFIG_ESP_CONSOLE_UART && CONFIG_ESP_CONSOLE_UART_NUM == 0
+#define BMS_RESETLOG_UART_ENABLED 1
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_bms_display_service.h"
+#endif
+
+#if BMS_RESETLOG_UART_ENABLED || CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
 #include "esp_log.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#define USB_CONSOLE_READ_BUDGET 64U
+#define CONSOLE_READ_BUDGET 64U
 
-static bool s_usb_ready;
-static struct {
+typedef struct {
     char text[32];
     size_t length;
     bool discard;
-} s_line;
+} console_line_t;
 
-static void run_command(const esp_bms_idf_runtime_t *runtime,
+static bool receive_byte(console_line_t *line, char byte)
+{
+    if (byte == '\r' || byte == '\n') {
+        line->text[line->length] = '\0';
+        return line->discard || line->length != 0;
+    }
+    if (!line->discard) {
+        if (line->length == sizeof(line->text) - 1U || byte < ' ' || byte > '~') {
+            line->discard = true;
+        } else {
+            line->text[line->length++] = byte;
+        }
+    }
+    return false;
+}
+#endif
+
+#if BMS_RESETLOG_UART_ENABLED
+static int s_uart_fd = -1;
+static console_line_t s_uart_line;
+#endif
+
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+static bool s_usb_ready;
+static console_line_t s_usb_line;
+
+static void run_command(const char *command,
+                        const esp_bms_idf_runtime_t *runtime,
                         esp_bms_lvgl_action_event_t *event)
 {
-    const char *command = s_line.text;
     if (strcmp(command, "help") == 0) {
-        puts("BMSUSB OK commands=help,status,ap on,ap off,ble on,page map");
+        puts("BMSUSB OK commands=help,status,ap on,ap off,ble on,page map,resetlog");
+    } else if (strcmp(command, "resetlog") == 0) {
+        esp_bms_reset_log_print();
     } else if (strcmp(command, "status") == 0) {
         printf("BMSUSB OK ap=%u http=%u clients=%u ble_advertising=%u ble_connected=%u gps_fix=%u\n",
                (unsigned)esp_bms_idf_runtime_flag_get(runtime, ESP_BMS_IDF_RUNTIME_FLAG_SETUP_AP_STARTED),
@@ -79,8 +116,20 @@ static void run_command(const esp_bms_idf_runtime_t *runtime,
     }
 }
 
+#endif
+
 void esp_bms_usb_console_init(void)
 {
+#if BMS_RESETLOG_UART_ENABLED
+    // IDF 已注册 UART0 控制台，直接打开非阻塞读句柄。
+    if (s_uart_fd < 0) {
+        s_uart_fd = open("/dev/uart/0", O_RDONLY | O_NONBLOCK);
+        if (s_uart_fd < 0) {
+            ESP_LOGW("bms_usb", "open UART0 console failed");
+        }
+    }
+#endif
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
     if (!usb_serial_jtag_is_driver_installed()) {
         usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
         const esp_err_t ret = usb_serial_jtag_driver_install(&config);
@@ -92,54 +141,61 @@ void esp_bms_usb_console_init(void)
     // 日志镜像和命令收发共用一套 USB 驱动，避免同时访问硬件 FIFO。
     usb_serial_jtag_vfs_use_driver();
     s_usb_ready = true;
+#endif
+}
+
+void esp_bms_usb_console_poll_uart(void)
+{
+#if BMS_RESETLOG_UART_ENABLED
+    if (s_uart_fd < 0) {
+        return;
+    }
+    for (size_t i = 0; i < CONSOLE_READ_BUDGET; ++i) {
+        char byte;
+        if (read(s_uart_fd, &byte, 1) != 1) {
+            break;
+        }
+        if (receive_byte(&s_uart_line, byte)) {
+            if (!s_uart_line.discard && strcmp(s_uart_line.text, "resetlog") == 0) {
+                putchar('\n');
+                esp_bms_reset_log_print();
+                fflush(stdout);
+            }
+            s_uart_line.length = 0;
+            s_uart_line.discard = false;
+            break;
+        }
+    }
+#endif
 }
 
 void esp_bms_usb_console_poll(const esp_bms_idf_runtime_t *runtime,
                              esp_bms_lvgl_action_event_t *event)
 {
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
     if (!s_usb_ready) {
         return;
     }
-    for (size_t i = 0; i < USB_CONSOLE_READ_BUDGET; ++i) {
+    for (size_t i = 0; i < CONSOLE_READ_BUDGET; ++i) {
         char byte;
         if (usb_serial_jtag_read_bytes(&byte, 1, 0) != 1) {
             break;
         }
-        if (byte == '\r' || byte == '\n') {
-            const bool complete = s_line.discard || s_line.length != 0;
-            if (complete) {
-                putchar('\n');
-            }
-            if (s_line.discard) {
+        if (receive_byte(&s_usb_line, byte)) {
+            putchar('\n');
+            if (s_usb_line.discard) {
                 puts("BMSUSB ERROR invalid_line");
-            } else if (complete) {
-                s_line.text[s_line.length] = '\0';
-                run_command(runtime, event);
-            }
-            s_line.length = 0;
-            s_line.discard = false;
-            if (complete) {
-                fflush(stdout);
-                break;
-            }
-        } else if (!s_line.discard) {
-            if (s_line.length == sizeof(s_line.text) - 1U || byte < ' ' || byte > '~') {
-                s_line.discard = true;
             } else {
-                s_line.text[s_line.length++] = byte;
+                run_command(s_usb_line.text, runtime, event);
             }
+            s_usb_line.length = 0;
+            s_usb_line.discard = false;
+            fflush(stdout);
+            break;
         }
     }
-}
 #else
-void esp_bms_usb_console_init(void)
-{
-}
-
-void esp_bms_usb_console_poll(const esp_bms_idf_runtime_t *runtime,
-                             esp_bms_lvgl_action_event_t *event)
-{
     (void)runtime;
     (void)event;
-}
 #endif
+}

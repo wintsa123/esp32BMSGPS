@@ -2,6 +2,7 @@
 #include "esp_bms_display_service.h"
 #include "esp_bms_idf_runtime.h"
 #include "esp_bms_profile_hardware.h"
+#include "esp_bms_reset_log.h"
 #include "esp_bms_usb_console.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
@@ -112,6 +113,7 @@ static bool action_should_save_display_settings(esp_bms_lvgl_action_t action)
 
 static void log_heap_state(const char *stage)
 {
+    esp_bms_reset_log_checkpoint(stage);
     const uint32_t internal_dma_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
     const uint32_t internal_8bit_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     const uint32_t psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
@@ -310,6 +312,7 @@ static void boot_animation_update(uint8_t progress_percent, const char *status_t
 void app_main(void)
 {
     vTaskPrioritySet(NULL, MAIN_LOOP_TASK_PRIORITY);
+    esp_bms_reset_log_init();
     ESP_LOGI(TAG, "starting ESP-IDF LVGL adapter display path");
     ESP_LOGI(TAG, "main loop task priority=%u", (unsigned)uxTaskPriorityGet(NULL));
 
@@ -343,6 +346,7 @@ void app_main(void)
     }
 
     config.rotation = bridge_rotation_from_runtime(runtime.display_rotation);
+    esp_bms_reset_log_checkpoint("display_start");
     ESP_ERROR_CHECK(esp_bms_display_service_start(&config,
                                                    runtime.brightness_percent,
                                                    &runtime.snapshot));
@@ -360,6 +364,7 @@ void app_main(void)
     }
     log_heap_state("display_settings");
 
+    esp_bms_reset_log_checkpoint("module_start");
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_bms_module_registry_start(&runtime));
     if (!timed_gauge) {
         boot_animation_update(35U, "BLE START");
@@ -433,6 +438,8 @@ void app_main(void)
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_PERIOD_MS));
+        esp_bms_reset_log_checkpoint(NULL);
+        esp_bms_usb_console_poll_uart();
         resource_diagnostics_poll(&s_resource_diagnostics);
         const uint8_t previous_brightness = runtime.brightness_percent;
         const esp_bms_idf_display_rotation_t previous_rotation = runtime.display_rotation;
@@ -508,8 +515,9 @@ void app_main(void)
                                                    esp_bms_display_service_stable_data_source());
         esp_bms_lvgl_action_t action = action_event.action;
         if (action != ESP_BMS_LVGL_ACTION_NONE) {
-            resource_diagnostics_begin(&s_resource_diagnostics,
-                                       esp_bms_idf_runtime_action_name(action));
+            const char *action_name = esp_bms_idf_runtime_action_name(action);
+            esp_bms_reset_log_checkpoint(action_name);
+            resource_diagnostics_begin(&s_resource_diagnostics, action_name);
         }
         const bool http_config_applied =
             esp_bms_idf_runtime_flag_get(&runtime, ESP_BMS_IDF_RUNTIME_FLAG_HTTP_CONFIG_APPLIED);

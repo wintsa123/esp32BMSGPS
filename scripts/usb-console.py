@@ -6,15 +6,18 @@ import time
 import serial
 
 
-COMMANDS = {"help", "status", "ap on", "ap off", "ble on", "page map"}
+COMMANDS = {"help", "status", "ap on", "ap off", "ble on", "page map", "resetlog"}
 RESPONSE_PREFIX = "BMSUSB "
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Read ESP32 USB logs or send a device command.")
-    parser.add_argument("--port", required=True, help="USB serial port, e.g. COM7 or /dev/ttyACM0")
+    parser = argparse.ArgumentParser(description="Read ESP32 serial logs or send a device command.")
+    parser.add_argument("--port", required=True, help="Serial port, e.g. COM7, /dev/ttyACM0, or rfc2217://host:port")
     parser.add_argument("--timeout", type=float, default=5.0, help="Seconds to wait for a command reply")
-    parser.add_argument("command", nargs="*", help="help, status, ap on, ap off, ble on, or page map. Omit to monitor logs.")
+    parser.add_argument(
+        "command", nargs="*",
+        help="help, status, ap on, ap off, ble on, page map, or resetlog. UART0 accepts resetlog. Omit to monitor logs.",
+    )
     args = parser.parse_args()
     command = " ".join(args.command)
     if command and command not in COMMANDS:
@@ -23,12 +26,14 @@ def main():
         parser.error("timeout must be positive")
 
     try:
-        with serial.Serial(baudrate=115200, timeout=0.2, write_timeout=1) as port:
-            # Keep the ESP32 out of reset and ROM download mode when opening the port.
-            port.dtr = False
-            port.rts = False
-            port.port = args.port
-            port.open()
+        options = {"baudrate": 115200, "timeout": 0.2}
+        if not args.port.lower().startswith("rfc2217://"):
+            options["write_timeout"] = 1
+        port = serial.serial_for_url(args.port, do_not_open=True, **options)
+        # Keep the ESP32 out of reset and ROM download mode when opening the port.
+        port.dtr = False
+        port.rts = False
+        with port:
             if command:
                 port.write(command.encode("ascii") + b"\n")
             deadline = time.monotonic() + args.timeout
@@ -45,7 +50,7 @@ def main():
                         return int(not line.startswith("BMSUSB OK "))
                 else:
                     print(line, flush=True)
-            print(f"No USB command response on {args.port}.", file=sys.stderr)
+            print(f"No serial command response on {args.port}.", file=sys.stderr)
             return 1
     except KeyboardInterrupt:
         return 0
