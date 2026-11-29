@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_update_title">App update download</string>
+    <string name="app_update_preparing">Preparing download…</string>
+    <string name="app_update_percent">Downloading · %1$d%%</string>
+    <string name="app_update_verifying">Download complete. Verifying the APK…</string>
+    <string name="app_update_ready">APK verified. Tap to install.</string>
+    <string name="app_update_failed">Download or verification failed. Open the app to retry.</string>
+    <string name="app_update_install_failed">Could not open the installer. Allow installing unknown apps and retry.</string>
+    <string name="app_update_background">Hide</string>
+</resources>

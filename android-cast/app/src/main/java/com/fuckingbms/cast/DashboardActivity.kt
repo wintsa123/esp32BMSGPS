@@ -1,7 +1,9 @@
 package com.fuckingbms.cast
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -28,6 +30,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -35,7 +40,6 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import java.util.concurrent.Executors
 
@@ -49,8 +53,11 @@ class DashboardActivity : Activity() {
     private var chooser: ValueCallback<Array<Uri>>? = null
     @Volatile private var blePermissionStatus: DeviceBleStatus? = null
     @Volatile private var castStatus = JSONObject().put("state", CastService.currentState).toString()
-    @Volatile private var appUpdateState = "{\"status\":\"idle\"}"
-    private val appUpdateBusy = AtomicBoolean(false)
+    private var appUpdateDialog: AlertDialog? = null
+    private var appUpdateProgress: ProgressBar? = null
+    private var appUpdateLabel: TextView? = null
+    private var appUpdateProgressHidden = false
+    private val appUpdateObserver: (AppUpdateDownload.State) -> Unit = ::renderAppUpdate
     private var castAttempt = 0
     private var projectionRequestOpen = false
     private var connectionSettingsOpen = false
@@ -279,48 +286,15 @@ class DashboardActivity : Activity() {
                 }
             }
         }
-        @JavascriptInterface fun getAppUpdateState() = appUpdateState
+        @JavascriptInterface fun getAppUpdateState() = AppUpdateDownload.state.bridgeJson()
         @JavascriptInterface fun installAppUpdate() = installAppUpdateFrom("cf")
         @JavascriptInterface fun installAppUpdateFrom(source: String) {
             val selected = UpdateApi.Source.from(source) ?: return
-            if (!appUpdateBusy.compareAndSet(false, true)) return
-            appUpdateState = "{\"status\":\"downloading\"}"
-            thread {
-                val result = runCatching {
-                    val release = UpdateApi.checkApkUpdate(selected) ?: error("无可用安装包")
-                    if (release.versionCode <= packageManager.getPackageInfo(packageName, 0).longVersionCode) null
-                    else File(File(cacheDir, "update").apply { mkdirs() }, "update-${release.versionCode}.apk").also { apk ->
-                        try {
-                            UpdateApi.downloadFile(release.url, apk) {}
-                            UpdateApi.verifyApkDownload(release, apk)
-                            val archive = packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-                            check(archive?.packageName == packageName &&
-                                archive.longVersionCode == release.versionCode.toLong() &&
-                                archive.versionName == release.versionName) {
-                                "安装包版本与更新清单不一致，请重试或切换下载源"
-                            }
-                        } catch (error: Exception) {
-                            apk.delete()
-                            throw error
-                        }
-                    }
-                }
-                runOnUiThread {
-                    try {
-                        val apk = result.getOrThrow()
-                        if (apk == null) appUpdateState = "{\"status\":\"current\"}"
-                        else {
-                            val uri = UpdateFileProvider.getUriForFile(this@DashboardActivity, "$packageName.fileprovider", apk)
-                            startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "application/vnd.android.package-archive")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            })
-                            appUpdateState = "{\"status\":\"installing\"}"
-                        }
-                    } catch (error: Exception) {
-                        appUpdateState = JSONObject().put("status", "error").put("error", error.message ?: "安装失败，请允许安装未知应用后重试").toString()
-                    } finally { appUpdateBusy.set(false) }
-                }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                appUpdateProgressHidden = false
+                if (AppUpdateDownload.start(this@DashboardActivity, selected)) requestAppUpdateNotifications()
+                else renderAppUpdate(AppUpdateDownload.state)
             }
         }
 
@@ -442,7 +416,64 @@ class DashboardActivity : Activity() {
         }
     }
 
+    private fun requestAppUpdateNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("app_update", MODE_PRIVATE)
+        if (prefs.getBoolean("notification_permission_requested", false)) return
+        prefs.edit().putBoolean("notification_permission_requested", true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 86)
+    }
+
+    private fun renderAppUpdate(state: AppUpdateDownload.State) {
+        if (isFinishing || isDestroyed) return
+        if (!state.active) {
+            closeAppUpdateProgress()
+            if (state.phase == AppUpdateDownload.Phase.READY) AppUpdateDownload.installReady(this)
+            return
+        }
+        if (appUpdateProgressHidden) return
+        if (appUpdateDialog == null) {
+            val inset = (24 * resources.displayMetrics.density).toInt()
+            val view = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(inset, inset / 2, inset, 0)
+            }
+            appUpdateLabel = TextView(this).also { view.addView(it) }
+            appUpdateProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                view.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = inset / 2 })
+            }
+            appUpdateDialog = AlertDialog.Builder(this).setTitle(R.string.app_update_title).setView(view)
+                .setNegativeButton(R.string.app_update_background) { _, _ -> appUpdateProgressHidden = true }
+                .setOnCancelListener { appUpdateProgressHidden = true }
+                .create().apply {
+                    setOnDismissListener {
+                        if (appUpdateDialog === this) {
+                            appUpdateDialog = null
+                            appUpdateProgress = null
+                            appUpdateLabel = null
+                        }
+                    }
+                    show()
+                }
+        }
+        appUpdateLabel?.text = state.progressText(this)
+        appUpdateProgress?.apply {
+            isIndeterminate = state.percent == null
+            state.percent?.let { setProgress(it, true) }
+        }
+    }
+
+    private fun closeAppUpdateProgress() {
+        appUpdateDialog?.dismiss()
+        appUpdateDialog = null
+        appUpdateProgress = null
+        appUpdateLabel = null
+    }
+
     override fun onPause() {
+        AppUpdateDownload.stopObserving(appUpdateObserver)
+        closeAppUpdateProgress()
         if (connectionSettingsOpen) connectionSettingsPaused = true
         super.onPause()
     }
@@ -466,10 +497,16 @@ class DashboardActivity : Activity() {
             connectionSettingsPaused = false
             web.evaluateJavascript("window.bmsConnectionSettingsClosed?.()", null)
         }
+        appUpdateProgressHidden = false
+        AppUpdateDownload.observe(appUpdateObserver)
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 86) {
+            AppUpdateDownload.refreshNotification(this)
+            return
+        }
         if (code != 72) return
         if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) {
             connectDeviceBle()

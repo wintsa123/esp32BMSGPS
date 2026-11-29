@@ -105,7 +105,7 @@ internal object UpdateApi {
     }
 
     /** 下载文件到 dest；onProgress 回调 0..100 百分比。 */
-    fun downloadFile(url: String, dest: File, onProgress: (Int) -> Unit) {
+    fun downloadFile(url: String, dest: File, expectedSize: Long, onProgress: (Int) -> Unit) {
         val connection = (URL(resolve(BASE_URL, url)).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
@@ -119,7 +119,7 @@ internal object UpdateApi {
                 val message = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 throw IOException("下载失败：HTTP $code${message.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}")
             }
-            val total = connection.contentLengthLong
+            val total = expectedSize.takeIf { it > 0 } ?: connection.contentLengthLong
             val temporary = File(dest.parentFile, dest.name + ".tmp")
             try {
                 connection.inputStream.use { input ->
