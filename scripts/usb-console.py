@@ -4,10 +4,20 @@ import sys
 import time
 
 import serial
+from serial.rfc2217 import Serial as Rfc2217Serial
 
 
 COMMANDS = {"help", "status", "ap on", "ap off", "ble on", "page map", "resetlog"}
 RESPONSE_PREFIX = "BMSUSB "
+
+
+class Rfc2217Monitor(Rfc2217Serial):
+    # Opening the project's USB bridge with RTS off performs a hardware reset.
+    def _update_rts_state(self):
+        pass
+
+    def _update_dtr_state(self):
+        pass
 
 
 def main():
@@ -26,10 +36,12 @@ def main():
         parser.error("timeout must be positive")
 
     try:
-        options = {"baudrate": 115200, "timeout": 0.2}
-        if not args.port.lower().startswith("rfc2217://"):
-            options["write_timeout"] = 1
-        port = serial.serial_for_url(args.port, do_not_open=True, **options)
+        if args.port.lower().startswith("rfc2217://"):
+            port = Rfc2217Monitor(baudrate=115200, timeout=0.2)
+            port.port = args.port
+        else:
+            port = serial.serial_for_url(args.port, baudrate=115200, timeout=0.2,
+                                         write_timeout=1, do_not_open=True)
         # Keep the ESP32 out of reset and ROM download mode when opening the port.
         port.dtr = False
         port.rts = False

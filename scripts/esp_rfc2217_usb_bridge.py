@@ -201,6 +201,8 @@ def main():
 
     serial_port = serial.serial_for_url(args.SERIALPORT, do_not_open=True, exclusive=True)
     serial_port.timeout = 3
+    serial_port.dtr = False
+    serial_port.rts = False
     logging.info("RFC 2217 TCP/IP to Serial redirector - type Ctrl-C / BREAK to quit")
     try:
         serial_port.open()
