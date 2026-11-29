@@ -254,6 +254,14 @@ internal object DeviceApi {
         }
     }
 
+    fun sendMusic(host: String, packet: ByteArray) = request(
+        host = host,
+        path = "/api/companion/music",
+        method = "POST",
+        contentType = "application/octet-stream",
+        payload = packet,
+    )
+
     fun status(host: String) = status(httpTransport(host))
 
     fun status(transport: DeviceTransport) =

@@ -7,6 +7,14 @@
 - Setup AP 密码必须是 8 位随机数字，并且二维码页面必须把当前 SSID 和当前密码同时显示出来。
 - 新增或更新 UI preview 图片必须放在仓库根目录的 `preview/` 目录里。
 
+## 发布要求
+
+- 每次产出新的 Android、ESP 固件或 Web 正式版本，完成验证后都要上传到 GitHub `wintsa123/espBmsSetting` 的 `updates` 分支和 Cloudflare `fuckbms.com`。涉及 APK 与固件协议联动时，两者作为同一批次发布。
+- APK 递增 `versionCode` 并更新 `versionName`，沿用正式签名。固件按实际验证过的板型发布，保留其他板型条目。Web 静态资产有变更时按现有流程签名更新清单并保留历史版本。
+- 使用 `scripts/publish-update-server.py` 生成 APK、固件与更新清单。Cloudflare 通过 `espBmsSetting` 的 `wrangler.jsonc` 部署 `fuckbms` Worker，部署目录须保留线上其他静态资源和历史下载。
+- 上传后分别读取两端公开更新清单，核对版本、目标板型和下载地址，并比对下载产物的大小及 SHA-256。发布总结须注明各渠道验证结果。单纯本地构建、刷机或暂存产物不算发布。
+- 缺少发布权限、签名材料或一端上传失败时，保留待发布产物并明确报告尚未完成的渠道和阻塞原因。
+
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 

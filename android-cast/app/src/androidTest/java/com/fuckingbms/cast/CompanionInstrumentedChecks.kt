@@ -18,11 +18,20 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** No provider key or network calls: exercise Android fonts, media sessions, and the actual wire encoder. */
+/** No provider key or external network calls: exercise Android fonts, media sessions, and the actual wire encoder. */
 class CompanionInstrumentedChecks : Instrumentation() {
     private var checkName: String? = null
     override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); checkName=arguments?.getString("check"); start() }
     override fun onStart() {
+        if (checkName == "music-replacement" || checkName == "music-replacement-hid") {
+            try {
+                CompanionMusicFrameChecks.run(this, useHid = checkName == "music-replacement-hid")
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "Chinese layout and panel-to-phone track replacement passed\n") })
+            } catch (error: Throwable) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", error.stackTraceToString()) })
+            }
+            return
+        }
         if (checkName == "ble-restore") {
             try {
                 checkDashboardBleRestore()
@@ -163,7 +172,11 @@ class CompanionInstrumentedChecks : Instrumentation() {
             val host = checkNotNull(targetContext.getSharedPreferences("companion", android.content.Context.MODE_PRIVATE)
                 .getString("wifi_host",null)) { "Connect to the board over Wi-Fi before this check" }
             val transport = DeviceApi.httpTransport(host)
-            fun displayPage() = JSONObject(transport.request("GET","/api/companion",null)).getInt("page")
+            fun displayPage(): Int {
+                val info = JSONObject(transport.request("GET", "/api/companion", null))
+                check(info.optBoolean("music_rows")) { "The board must support the binary music row protocol" }
+                return info.getInt("page")
+            }
             check(displayPage() == -1) { "Start the board on its dashboard before this check" }
             runOnMainSync {
                 fixture = MediaSession(targetContext,"companion-wifi-e2e").apply {
@@ -239,20 +252,7 @@ class CompanionInstrumentedChecks : Instrumentation() {
                 session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED,3900,0f).build())
             }
             awaitMusic("Removing an unrelated notification must preserve lyric and media entries") { it == paused.copy(positionMs=3900) }
-            val playingFrame = musicFrame(playing)
-            val compactFrame = musicFrame(playing, overBle = true)
-            check((compactFrame.size + 127) / 128 < (playingFrame.size + 127) / 128) {
-                "A representative music frame must use fewer BLE requests"
-            }
-            android.util.Log.i("CompanionFrameCheck", "Portrait RLE4 full=${playingFrame.size}, BLE=${compactFrame.size}")
-            val fullLandscape = musicFrame(playing, width = 480, height = 200)
-            val compactLandscape = musicFrame(playing, overBle = true, width = 480, height = 200)
-            check((compactLandscape.size + 127) / 128 < (fullLandscape.size + 127) / 128)
-            android.util.Log.i("CompanionFrameCheck", "Landscape RLE4 full=${fullLandscape.size}, BLE=${compactLandscape.size}")
-            val pausedFrame = musicFrame(paused)
-            check(!playingFrame.contentEquals(pausedFrame)) { "New lyric and playback status must redraw the wire frame" }
-            val statusOnlyFrame = musicFrame(playing.copy(playback=CompanionMusic.Playback.PAUSED))
-            check(!playingFrame.contentEquals(statusOnlyFrame)) { "A playback-only change must redraw the wire frame" }
+            CompanionMusicFrameChecks.checkMediaRows(playing, paused)
 
             runOnMainSync {
                 session.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,"新歌曲")
@@ -284,38 +284,4 @@ class CompanionInstrumentedChecks : Instrumentation() {
         }
     }
 
-    private fun musicFrame(state: CompanionMusic.State, overBle: Boolean = false, width: Int = 320, height: Int = 360): ByteArray {
-        val operations = mutableListOf<JSONObject>()
-        val device = DeviceTransport { method, uri, body ->
-            check(method == "POST" && uri == "/api/companion" && body != null && body.getInt("slot") == 0)
-            operations += body
-            ""
-        }
-        val bitmap = CompanionFrame.music(width, height, state, overBle)
-        val bytes = try {
-            CompanionFrame.send(device, 0, bitmap, { false }, musicPlayback = state.playback)
-        } finally { bitmap.recycle() }
-        val begin = operations.first()
-        val expectedWidth = if (overBle) width * 3 / 4 else width
-        val expectedHeight = if (overBle) height * 3 / 4 else height
-        check(begin.getString("op") == "begin" && begin.getInt("width") == expectedWidth && begin.getInt("height") == expectedHeight)
-        val commit = operations.last()
-        check(commit.getString("op") == "commit" && commit.getInt("frame") == begin.getInt("frame"))
-        when (state.playback) {
-            CompanionMusic.Playback.PLAYING -> check(commit.getBoolean("playing"))
-            CompanionMusic.Playback.PAUSED, CompanionMusic.Playback.STOPPED -> check(!commit.getBoolean("playing"))
-            else -> check(!commit.has("playing"))
-        }
-        val hex = buildString {
-            for (chunk in operations.drop(1).dropLast(1)) {
-                check(chunk.getString("op") == "chunk" && chunk.getInt("frame") == begin.getInt("frame"))
-                check(chunk.getInt("offset") * 2 == length)
-                val data = chunk.getString("data")
-                check(data.length in 2..256)
-                append(data)
-            }
-        }
-        check(bytes > 0 && hex.length == bytes * 2)
-        return hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    }
 }

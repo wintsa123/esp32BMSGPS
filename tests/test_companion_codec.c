@@ -29,5 +29,12 @@ int main(void)
     assert(!esp_bms_companion_decode(&d,0,illegal,3));
     d.count=5;
     assert(!esp_bms_companion_decode(&d,0,short_run,2));
+    const uint8_t source[] = {0x12, 0x34, 0x56, 0x78};
+    const uint8_t expected[] = {0x11, 0x23, 0x34, 0x11, 0x23, 0x34, 0x55, 0x67, 0x78};
+    uint8_t scaled[sizeof(expected)] = {0};
+    esp_bms_companion_scale_i4(source, 4, 2, scaled, 6, 3);
+    assert(memcmp(scaled, expected, sizeof(expected)) == 0);
+    esp_bms_companion_scale_i4(scaled, 6, 3, pixels, 4, 2);
+    assert(pixels[0] == 0x11 && pixels[1] == 0x33 && pixels[2] == 0x11 && pixels[3] == 0x33);
     return 0;
 }

@@ -471,10 +471,16 @@ esp_err_t esp_bms_lvgl_ui_set_page(esp_bms_lvgl_page_t page, bool animated);
 int esp_bms_lvgl_ui_companion_page(void);
 bool esp_bms_lvgl_ui_companion_connected(void);
 void esp_bms_lvgl_ui_companion_action(uint32_t *id, uint32_t *action);
+#define ESP_BMS_COMPANION_MUSIC_TITLE_MAX_WIDTH 4096U
 esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
                                     uint32_t frame, uint16_t width, uint16_t height,
                                     size_t offset, const uint8_t *data, size_t length);
-esp_err_t esp_bms_lvgl_ui_companion_commit_music(uint32_t frame, bool playing);
+/* 0=start, 1=row, 2=commit, 3=playback. Caller holds the LVGL bridge lock.
+ * Row fields: 0=title, 1=artist, 2=lyric. Send dimensions at offset 0. Later chunks may repeat them.
+ * Start/playback fields: 0=unknown, 1=paused/stopped, 2=playing. */
+esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint32_t track,
+                                        uint16_t width, uint16_t height, uint32_t offset,
+                                        const uint8_t *data, size_t length);
 esp_err_t esp_bms_lvgl_ui_handle_native_gesture(esp_bms_lvgl_native_gesture_t gesture);
 bool esp_bms_lvgl_ui_speed_dashboard_style_available(esp_bms_speed_dashboard_style_t style);
 esp_bms_speed_dashboard_style_t esp_bms_lvgl_ui_default_speed_dashboard_style(void);

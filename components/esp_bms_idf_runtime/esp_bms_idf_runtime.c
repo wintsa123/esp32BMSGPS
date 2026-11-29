@@ -147,6 +147,9 @@ static const char *TAG = "bms_idf_runtime";
 #define BLE_MEDIA_HID_REPORT_RELEASE_DELAY_MS 30U
 #define BLE_HOST_MIN_INTERNAL_FREE_BYTES (40U * 1024U)
 #define BLE_API_REQUEST_MAX_LEN 512U
+#define BLE_API_FRAGMENT_START 0x01U
+#define BLE_API_FRAGMENT_END 0x02U
+#define BLE_API_FRAGMENT_MUSIC 0x04U
 #define BLE_API_RESPONSE_MAX_LEN 8192U
 #define BLE_API_QUEUE_LEN 1U
 #define BLE_API_WORKER_STACK 4096U
@@ -236,6 +239,8 @@ static uint8_t s_bms_scan_name_cache_next;
 #if ESP_BMS_FEATURE_BLE
 typedef struct {
     uint16_t conn_handle;
+    uint16_t length;
+    bool music;
     char json[BLE_API_REQUEST_MAX_LEN + 1U];
 } runtime_ble_api_request_t;
 
@@ -253,6 +258,7 @@ static uint16_t s_ble_api_response_handle;
 static uint16_t s_ble_api_subscribed_conn = 0xFFFFU;
 static uint16_t s_ble_api_fragment_conn = 0xFFFFU;
 static size_t s_ble_api_fragment_len;
+static bool s_ble_api_fragment_music;
 static char s_ble_api_fragment[BLE_API_REQUEST_MAX_LEN + 1U];
 
 static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg);
@@ -4558,13 +4564,16 @@ static int runtime_ble_api_access(uint16_t conn_handle,
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
     const uint8_t flags = chunk[0];
-    if ((flags & ~0x03U) != 0U) {
+    if ((flags & ~(BLE_API_FRAGMENT_START | BLE_API_FRAGMENT_END | BLE_API_FRAGMENT_MUSIC)) != 0U) {
         return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     }
-    if ((flags & 0x01U) != 0U) {
+    const bool music = (flags & BLE_API_FRAGMENT_MUSIC) != 0U;
+    if ((flags & BLE_API_FRAGMENT_START) != 0U) {
         s_ble_api_fragment_conn = conn_handle;
         s_ble_api_fragment_len = 0U;
-    } else if (s_ble_api_fragment_conn != conn_handle || s_ble_api_fragment_len == 0U) {
+        s_ble_api_fragment_music = music;
+    } else if (s_ble_api_fragment_conn != conn_handle || s_ble_api_fragment_len == 0U ||
+               s_ble_api_fragment_music != music) {
         return BLE_ATT_ERR_UNLIKELY;
     }
     const size_t payload_len = chunk_len - 1U;
@@ -4575,10 +4584,12 @@ static int runtime_ble_api_access(uint16_t conn_handle,
     }
     memcpy(s_ble_api_fragment + s_ble_api_fragment_len, chunk + 1U, payload_len);
     s_ble_api_fragment_len += payload_len;
-    if ((flags & 0x02U) == 0U) {
+    if ((flags & BLE_API_FRAGMENT_END) == 0U) {
         return 0;
     }
-    runtime_ble_api_request_t request = { .conn_handle = conn_handle };
+    runtime_ble_api_request_t request = {
+        .conn_handle = conn_handle, .length = s_ble_api_fragment_len, .music = music,
+    };
     memcpy(request.json, s_ble_api_fragment, s_ble_api_fragment_len);
     request.json[s_ble_api_fragment_len] = '\0';
     s_ble_api_fragment_len = 0U;
@@ -4832,10 +4843,11 @@ static bool runtime_ble_api_response(esp_bms_idf_runtime_t *runtime,
                        runtime_json_get_string(request->json, "path", path, sizeof(path), &path_found);
     if (valid && version_found && version == 1U && id_found && method_found && path_found) {
         if (strcmp(method, "GET") == 0 && strcmp(path, "/api/companion") == 0) {
-            status = runtime_companion_info(body, sizeof(body)) ? 200 : 503;
+            status = runtime_companion_info(body, sizeof(body), false) ? 200 : 503;
         } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/companion") == 0) {
             if (runtime_json_get_object(request->json, "body", config, sizeof(config), &body_found) && body_found) {
-                status = runtime_companion_post(config);
+                char hex[2U * COMPANION_CHUNK_BYTES + 1U];
+                status = runtime_companion_post(config, hex, sizeof(hex));
             }
         } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/status") == 0) {
             status = runtime_status_json(runtime, body, sizeof(body)) ? 200 : 500;
@@ -4891,6 +4903,17 @@ static bool runtime_ble_api_response(esp_bms_idf_runtime_t *runtime,
     return written >= 0 && (size_t)written < response_len;
 }
 
+static bool runtime_ble_music_response(const runtime_ble_api_request_t *request, char *response, size_t response_len)
+{
+    if (request->conn_handle != s_ble_api_subscribed_conn || request->length < 4U) return false;
+    const uint8_t *bytes = (const uint8_t *)request->json;
+    const uint32_t id = runtime_companion_read_le32(bytes);
+    const int status = runtime_companion_music_post(bytes + 4, request->length - 4U);
+    const int n = snprintf(response, response_len, "{\"id\":%lu,\"status\":%d,\"body\":null}",
+                           (unsigned long)id, status);
+    return n >= 0 && (size_t)n < response_len;
+}
+
 static void runtime_ble_api_worker(void *param)
 {
     esp_bms_idf_runtime_t *runtime = param;
@@ -4900,8 +4923,9 @@ static void runtime_ble_api_worker(void *param)
         if (xQueueReceive(s_ble_api_request_queue, &request, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (!runtime_ble_api_response(runtime, &request, response, sizeof(response)) ||
-            !runtime_ble_api_notify_json(request.conn_handle, response)) {
+        const bool ready = request.music ? runtime_ble_music_response(&request, response, sizeof(response))
+                                         : runtime_ble_api_response(runtime, &request, response, sizeof(response));
+        if (!ready || !runtime_ble_api_notify_json(request.conn_handle, response)) {
             ESP_LOGW(TAG, "[ble-api] request failed or client disconnected");
         }
     }
@@ -5605,6 +5629,18 @@ static esp_err_t runtime_http_history_faults_handler(httpd_req_t *req, esp_bms_i
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+static esp_err_t runtime_http_companion_music(httpd_req_t *req)
+{
+    if (req->method != HTTP_POST) return runtime_http_send_text(req, "405 Method Not Allowed", "method not allowed");
+    char packet[COMPANION_MUSIC_PACKET_MAX + 1U];
+    if (req->content_len < COMPANION_MUSIC_HEADER_BYTES || runtime_http_read_body(req, packet, sizeof(packet)) != ESP_OK) {
+        return runtime_http_send_text(req, "400 Bad Request", "invalid music packet");
+    }
+    const int status = runtime_companion_music_post((const uint8_t *)packet, req->content_len);
+    if (status == 204) return runtime_http_send_no_content(req);
+    return runtime_http_send_text(req, status == 503 ? "503 Service Unavailable" : "400 Bad Request", "music update failed");
+}
+
 esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
 {
     esp_bms_idf_runtime_t *runtime = (esp_bms_idf_runtime_t *)req->user_ctx;
@@ -5615,6 +5651,7 @@ esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
     if (req->method == HTTP_OPTIONS) {
         return runtime_http_send_no_content(req);
     }
+    if (runtime_http_uri_is(req->uri, "/api/companion/music")) return runtime_http_companion_music(req);
     ESP_LOGI(TAG,
              "[http] api request: method=%d uri=%s clients=%u",
              req->method,
@@ -5625,13 +5662,23 @@ esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
     if (runtime_http_uri_is(req->uri, "/api/companion")) {
         if (req->method == HTTP_GET) {
             char json[256];
-            if (!runtime_companion_info(json, sizeof(json))) return runtime_http_send_text(req, "503 Service Unavailable", "display busy");
+            if (!runtime_companion_info(json, sizeof(json), true)) return runtime_http_send_text(req, "503 Service Unavailable", "display busy");
             return runtime_http_send_json(req, json);
         }
         if (req->method == HTTP_POST) {
-            char body[512];
-            if (runtime_http_read_body(req, body, sizeof(body)) != ESP_OK) return runtime_http_send_text(req, "400 Bad Request", "invalid body");
-            const int status = runtime_companion_post(body);
+            if (req->content_len >= COMPANION_HTTP_BODY_MAX) {
+                return runtime_http_send_text(req, "400 Bad Request", "invalid body");
+            }
+            const size_t body_size = req->content_len + 1U;
+            const size_t hex_max = 2U * COMPANION_HTTP_CHUNK_BYTES + 1U;
+            const size_t hex_size = body_size < hex_max ? body_size : hex_max;
+            char *body = malloc(body_size + hex_size);
+            if (!body) return runtime_http_send_text(req, "503 Service Unavailable", "out of memory");
+            int status = 400;
+            if (runtime_http_read_body(req, body, body_size) == ESP_OK) {
+                status = runtime_companion_post(body, body + body_size, hex_size);
+            }
+            free(body);
             return runtime_http_send_text(req, status == 204 ? "204 No Content" : status == 503 ? "503 Service Unavailable" : "400 Bad Request", "");
         }
         return runtime_http_send_text(req, "405 Method Not Allowed", "method not allowed");

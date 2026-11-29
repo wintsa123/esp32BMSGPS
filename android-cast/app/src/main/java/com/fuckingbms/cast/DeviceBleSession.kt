@@ -42,12 +42,14 @@ internal data class DeviceBleStatus(val state: DeviceBleState, val detail: Strin
         .toString()
 }
 
-internal fun bleRequestFragments(payload: ByteArray, mtu: Int): List<ByteArray> {
+internal fun bleRequestFragments(payload: ByteArray, mtu: Int, music: Boolean = false): List<ByteArray> {
     require(payload.size <= DeviceBleSession.MAX_REQUEST_BYTES) { "BLE 请求过大" }
     val chunkSize = (mtu.coerceAtLeast(23) - 4).coerceAtLeast(1)
     return payload.asList().chunked(chunkSize).mapIndexed { index, values ->
-        byteArrayOf(((if (index == 0) 1 else 0) or (if ((index + 1) * chunkSize >= payload.size) 2 else 0)).toByte()) +
-            values.toByteArray()
+        val start = if (index == 0) 1 else 0
+        val end = if ((index + 1) * chunkSize >= payload.size) 2 else 0
+        val binary = if (music) 4 else 0
+        byteArrayOf((start or end or binary).toByte()) + values.toByteArray()
     }
 }
 
@@ -299,13 +301,27 @@ internal class DeviceBleSession(
         val envelope = JSONObject().put("v", PROTOCOL_VERSION).put("id", id).put("method", method).put("path", path)
             .put("body", body ?: JSONObject.NULL)
         val payload = envelope.toString().toByteArray(Charsets.UTF_8)
+        exchange(id, payload)
+    }
+
+    fun sendMusic(packet: ByteArray) = synchronized(requestLock) {
+        check(connected) { "设备蓝牙未连接" }
+        require(packet.size <= MAX_REQUEST_BYTES - Int.SIZE_BYTES)
+        val id = requestIds.getAndIncrement()
+        val payload = java.nio.ByteBuffer.allocate(Int.SIZE_BYTES + packet.size)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(id).put(packet).array()
+        exchange(id, payload, music = true)
+    }
+
+    private fun exchange(id: Int, payload: ByteArray, music: Boolean = false): String {
         val responseWait = CountDownLatch(1)
         assembler.reset()
         pendingResponse = null
         pendingFailure = null
         responseLatch = responseWait
-        try {
-            bleRequestFragments(payload, mtu).forEach(::writeFragment)
+        return try {
+            bleRequestFragments(payload, mtu, music).forEach(::writeFragment)
             if (!responseWait.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 fail("设备 BLE 请求超时")
                 throw IOException("设备 BLE 请求超时")

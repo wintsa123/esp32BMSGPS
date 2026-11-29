@@ -31,8 +31,12 @@ class CompanionService : Service(), LocationListener {
     private var verifiedTransport: DeviceTransport? = null
     private var retryWifiAt = 0L
     private var width = 0; private var height = 0; private var musicHeight = 0
-    private var sentMusic: CompanionMusic.State? = null
-    private var lastMusicMetrics = 0L
+    private var httpChunkBytes = CompanionFrame.DEFAULT_CHUNK_BYTES
+    private var panelSkips = 0L
+    private var musicRows = false
+    private data class SentMusicRows(val id: Int, val track: CompanionMusic.State, val playback: Int, val lyric: String = "")
+    private var sentMusicRows: SentMusicRows? = null
+    private var musicCleared = false
     private val automaticMusic = CompanionAutoMusic()
     private var lastPing = 0L; private var lastReconnect = 0L
     private var lastInfo = 0L; private var displaySlot = -1; private var displayBootId = 0L
@@ -110,10 +114,11 @@ class CompanionService : Service(), LocationListener {
             if ((ble.connected || host != null || (previewVisible && navigator != null)) && sending.compareAndSet(false,true)) {
                 val epoch = generation.get()
                 frames.execute {
-                    try { syncDisplay(host,now,epoch) }
+                    var attemptedMusic: CompanionMusic.State? = null
+                    try { attemptedMusic = syncDisplay(host, now, epoch) }
                     finally {
                         sending.set(false)
-                        if (running && CompanionMusic.state.copy(positionMs = 0) != media) {
+                        if (running && attemptedMusic != null && CompanionMusic.state.copy(positionMs = 0) != attemptedMusic) {
                             handler.post { wakeSync() }
                         }
                     }
@@ -124,7 +129,7 @@ class CompanionService : Service(), LocationListener {
         }
     }
 
-    private fun syncDisplay(host: String?, now: Long, epoch: Long) {
+    private fun syncDisplay(host: String?, now: Long, epoch: Long): CompanionMusic.State? {
         fun isCasting() = when (CastService.currentState) {
             CastService.STATE_CONNECTING, CastService.STATE_RETRYING, CastService.STATE_STREAMING -> true
             else -> false
@@ -133,6 +138,7 @@ class CompanionService : Service(), LocationListener {
         automaticMusic.observe(media)
         val casting = isCasting()
         if (casting) lastInfo = 0
+        val skipsAtStart = panelSkips
         if (host != wifiHost) {
             wifiHost = host
             wifiTransport = host?.let(DeviceApi::httpTransport)
@@ -149,7 +155,8 @@ class CompanionService : Service(), LocationListener {
                 if (it !== verifiedTransport || refresh) {
                     verifiedTransport = null
                     automaticMusic.reset()
-                    sentMusic = null; lastInfo = 0; lastPing = 0; lastFrame = 0
+                    sentMusicRows = null; musicCleared = false
+                    lastInfo = 0; lastPing = 0; lastFrame = 0
                 }
                 if (lastInfo == 0L || now-lastInfo >= 1200) pollDevice(it)
                 verifiedTransport = it
@@ -161,10 +168,11 @@ class CompanionService : Service(), LocationListener {
         }
         fun cancelled() = !running || isCasting() || generation.get() != epoch || when (transport) {
             null -> true
-            ble -> !ble.connected
+            ble -> !ble.connected || refreshDevice.get()
             else -> rememberedWifiHost(this@CompanionService) != host
         }
-        fun musicCanTakePage() = !cancelled() && requestedPage < 0 && navigator == null && !routing && !waitingForRouteFix
+        fun musicCanTakePage() = musicRows && !cancelled() && requestedPage < 0 && navigator == null && !routing && !waitingForRouteFix
+        var attemptedMusic: CompanionMusic.State? = null
         try {
             if (transport != null && !cancelled() && clearNavigation.compareAndSet(true,false)) {
                 try { transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",1)) }
@@ -189,37 +197,45 @@ class CompanionService : Service(), LocationListener {
                 if (transport != null && SystemClock.elapsedRealtime()-lastInfo >= 1200) pollDevice(transport)
             }
             val music = CompanionMusic.state.copy(positionMs=0)
-            if (transport != null && displaySlot == 0 && music != sentMusic && !cancelled()) {
-                if (music.title.isBlank()) transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",0))
-                else {
-                    val overBle = transport === ble
-                    val started = SystemClock.elapsedRealtime()
-                    val image = CompanionFrame.music(width, musicHeight, music, overBle)
-                    try {
-                        val bytes = CompanionFrame.send(transport, 0, image, {
-                            val latest = CompanionMusic.state
-                            // 换歌或改变播放状态时取消旧帧。歌词换行时允许发送完成，避免连续取消。
-                            cancelled() || displaySlot != 0 || latest.title != music.title ||
-                                latest.artist != music.artist || latest.packageName != music.packageName ||
-                                latest.playback != music.playback
-                        }, ::pollDuringFrame, musicPlayback = music.playback)
-                        val finished = SystemClock.elapsedRealtime()
-                        if (lastMusicMetrics == 0L || finished - lastMusicMetrics >= 5000 || sentMusic?.playback != music.playback) {
-                            lastMusicMetrics = finished
-                            android.util.Log.i("CompanionSync", "Music frame ${if (overBle) "BLE" else "Wi-Fi"}: " +
-                                "${image.width}x${image.height}, rle_bytes=$bytes, send_ms=${finished - started}, " +
-                                "playback=${music.playback}, lyric=${music.line.isNotBlank()}")
-                        }
-                    } finally { image.recycle() }
+            val chunkBytes = if (transport === ble) CompanionFrame.DEFAULT_CHUNK_BYTES else httpChunkBytes
+            if (transport != null && musicRows && displaySlot == 0 && panelSkips == skipsAtStart && !cancelled()) {
+                attemptedMusic = music
+                val frameWidth = width
+                val frameHeight = musicHeight
+                val bootId = displayBootId
+                fun obsolete() = cancelled() || displaySlot != 0 || requestedPage >= 0 || !musicRows ||
+                    (transport !== ble && ble.connected) || width != frameWidth || musicHeight != frameHeight ||
+                    displayBootId != bootId || panelSkips != skipsAtStart ||
+                    !CompanionMusicRows.sameTrack(music, CompanionMusic.state)
+                fun validate() {
+                    if (obsolete()) throw CompanionFrame.Cancelled()
+                    pollDuringFrame()
+                    if (obsolete()) throw CompanionFrame.Cancelled()
                 }
-                sentMusic=music
+                if (music.title.isBlank()) {
+                    if (!musicCleared) {
+                        validate()
+                        transport.request("POST","/api/companion",JSONObject().put("op","clear").put("slot",0))
+                        musicCleared = true
+                        sentMusicRows = null
+                    }
+                } else {
+                    musicCleared = false
+                    syncMusicRows(music, frameWidth, frameHeight) { packet ->
+                        validate()
+                        if (transport === ble) ble.sendMusic(packet) else DeviceApi.sendMusic(checkNotNull(host), packet)
+                    }
+                }
             }
             val nav = navigator; val position = progress
             if (nav != null && position != null && ((transport != null && displaySlot == 1) || previewVisible) && now-lastFrame >= 2500 && running && generation.get() == epoch) {
                 CompanionNavigationFrame.render(this@CompanionService,if (width > 0) width else 320,if (height > 0) height else 480,nav,position).let { image ->
                     try {
                         if (previewVisible) preview=image.copy(Bitmap.Config.ARGB_8888,false)
-                        if (transport != null && displaySlot == 1 && !cancelled()) CompanionFrame.send(transport,1,image,{ cancelled() || displaySlot != 1 },::pollDuringFrame)
+                        if (transport != null && displaySlot == 1 && !cancelled()) {
+                            CompanionFrame.send(transport, 1, image, { cancelled() || displaySlot != 1 },
+                                ::pollDuringFrame, chunkBytes = chunkBytes)
+                        }
                     } finally { image.recycle() }
                 }
                 lastFrame=now
@@ -228,16 +244,47 @@ class CompanionService : Service(), LocationListener {
                 for (slot in 0..1) transport.request("POST","/api/companion",JSONObject().put("op","ping").put("slot",slot))
                 lastPing=now
             }
-            linkStatus = when (transport) {
+            val link = when (transport) {
                 null -> if (casting) "投屏中 · 暂停仪表同步" else if (navigator != null) "手机导航中 · 等待设备连接" else "等待设备连接"
                 ble -> "蓝牙已连接 · 自动同步"
                 else -> "Wi-Fi 已连接 · 自动同步"
             }
+            linkStatus = if (transport != null && !musicRows) "$link · 音乐同步需更新设备固件" else link
         } catch (_: CompanionFrame.Cancelled) {
-            sentMusic = null
+            // 未提交的帧仍在设备的接收区，保留上次成功提交的显示记录。
         } catch (error: Exception) {
             if (transport != null) disconnectDisplay(transport,error)
             else android.util.Log.d("CompanionSync", "Navigation preview failed: ${error.message}")
+        }
+        return attemptedMusic
+    }
+
+    private fun syncMusicRows(music: CompanionMusic.State, frameWidth: Int, frameHeight: Int, send: (ByteArray) -> Unit) {
+        val rows = CompanionMusicRows
+        var sent = sentMusicRows
+        if (sent == null || !rows.sameTrack(sent.track, music)) {
+            val track = rows.nextTrack()
+            val playback = rows.playbackCode(music.playback)
+            sentMusicRows = null
+            send(rows.start(track, playback))
+            rows.writeRow(track, CompanionMusicRows.Field.TITLE, frameWidth, frameHeight, music.title, send)
+            rows.writeRow(track, CompanionMusicRows.Field.ARTIST, frameWidth, frameHeight, music.artist, send)
+            send(rows.commit(track))
+            sent = SentMusicRows(track, music, playback)
+            sentMusicRows = sent
+        }
+        val latest = CompanionMusic.state
+        if (!rows.sameTrack(music, latest)) throw CompanionFrame.Cancelled()
+        val playback = rows.playbackCode(latest.playback)
+        if (playback != sent.playback) {
+            send(rows.playback(sent.id, playback))
+            sent = sent.copy(playback = playback)
+            sentMusicRows = sent
+        }
+        val lyric = latest.line.takeUnless(String::isBlank).orEmpty()
+        if (lyric != sent.lyric) {
+            rows.writeRow(sent.id, CompanionMusicRows.Field.LYRIC, frameWidth, frameHeight, lyric, send)
+            sentMusicRows = sent.copy(lyric = lyric)
         }
     }
 
@@ -260,9 +307,11 @@ class CompanionService : Service(), LocationListener {
             if (prefs.getString("last_action","") != token) {
                 check(prefs.edit().putString("last_action",token).commit())
                 when (info.optInt("action")) {
-                    1 -> CompanionMusic.control("previous")
+                    1, 3 -> {
+                        panelSkips++
+                        CompanionMusic.control(if (info.optInt("action") == 1) "previous" else "next")
+                    }
                     2 -> CompanionMusic.control("toggle")
-                    3 -> CompanionMusic.control("next")
                     4,5 -> (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).adjustStreamVolume(
                         android.media.AudioManager.STREAM_MUSIC,if (info.optInt("action") == 4) -1 else 1,0)
                 }
@@ -272,11 +321,15 @@ class CompanionService : Service(), LocationListener {
         val slot=info.optInt("page",-1)
         val frameHeight=info.getInt("music_height").coerceIn(1,h)
         if (bootId != displayBootId) automaticMusic.reset()
-        if (slot != displaySlot || w != width || h != height || frameHeight != musicHeight || bootId != displayBootId) {
-            sentMusic=null; lastFrame=0
+        val rows = info.optBoolean("music_rows")
+        if (slot != displaySlot || w != width || h != height || frameHeight != musicHeight ||
+            bootId != displayBootId || rows != musicRows) {
+            sentMusicRows = null; musicCleared = false; lastFrame = 0
         }
+        musicRows = rows
         displaySlot=slot; displayBootId=bootId; lastInfo=SystemClock.elapsedRealtime()
         width=w; height=h; musicHeight=frameHeight
+        httpChunkBytes = if (transport === ble) CompanionFrame.DEFAULT_CHUNK_BYTES else CompanionFrame.httpChunkBytes(info)
     }
 
     private fun startNavigation(query: String, selectedPoint: NavPoint?) {

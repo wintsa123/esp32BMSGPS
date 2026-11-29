@@ -37,3 +37,24 @@ bool esp_bms_companion_decode(esp_bms_companion_decoder_t *d,
     if (!decode_bytes(&check, data, length, false)) return false;
     return decode_bytes(d, data, length, true);
 }
+
+static uint8_t indexed_pixel(const uint8_t *row, unsigned x)
+{
+    const uint8_t pair = row[x / 2U];
+    return (x & 1U) ? pair & 15U : pair >> 4;
+}
+
+void esp_bms_companion_scale_i4(const uint8_t *source, uint16_t source_width, uint16_t source_height,
+                                uint8_t *target, uint16_t target_width, uint16_t target_height)
+{
+    const unsigned source_stride = source_width / 2U;
+    for (unsigned y = 0; y < target_height; ++y) {
+        const unsigned source_y = y * source_height / target_height;
+        const uint8_t *row = source + source_y * source_stride;
+        for (unsigned x = 0; x < target_width; x += 2U) {
+            const unsigned left = x * source_width / target_width;
+            const unsigned right = (x + 1U) * source_width / target_width;
+            *target++ = (indexed_pixel(row, left) << 4) | indexed_pixel(row, right);
+        }
+    }
+}

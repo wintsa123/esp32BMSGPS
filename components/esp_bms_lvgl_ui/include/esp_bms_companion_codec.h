@@ -18,3 +18,7 @@ typedef struct {
 
 bool esp_bms_companion_decode(esp_bms_companion_decoder_t *decoder,
                               size_t offset, const uint8_t *data, size_t length);
+
+/* Source and destination have separate buffers and even pixel widths. */
+void esp_bms_companion_scale_i4(const uint8_t *source, uint16_t source_width, uint16_t source_height,
+                                uint8_t *target, uint16_t target_width, uint16_t target_height);

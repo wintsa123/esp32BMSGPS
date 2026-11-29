@@ -25,8 +25,13 @@ internal object CompanionMusic {
         val line: String = "",
         val playback: Playback = Playback.UNKNOWN,
         val packageName: String = "",
-        val positionMs: Long = 0
-    )
+        val positionMs: Long = 0,
+        val mediaId: String? = null,
+        val sessionToken: MediaSession.Token? = null
+    ) {
+        fun sameTrack(other: State): Boolean = title == other.title && artist == other.artist &&
+            packageName == other.packageName && mediaId == other.mediaId
+    }
 
     private data class Notice(
         val packageName: String,
@@ -159,13 +164,15 @@ internal object CompanionMusic {
             ((SystemClock.elapsedRealtime() - chosen.playback.lastPositionUpdateTime).coerceAtLeast(0) * chosen.playback.playbackSpeed).toLong()
         } else 0L
         val position = (basePosition + elapsed).coerceAtLeast(0)
-        val hasLocalLyrics = title.isNotBlank() && title == localTrack.title && artist == localTrack.artist && packageName == localTrack.packageName
+        val track = State(title = title, artist = artist, playback = playback, packageName = packageName,
+            positionMs = position, mediaId = chosen.metadata?.text(MediaMetadata.METADATA_KEY_MEDIA_ID),
+            sessionToken = chosen.controller.sessionToken)
         val line = when {
             title.isBlank() -> ""
-            hasLocalLyrics -> Lyrics.current(localLines, position)
+            track.sameTrack(localTrack) -> Lyrics.current(localLines, position)
             else -> readPublishedLyrics(chosen, snapshot, candidates)?.at(position).orEmpty()
         }
-        return State(title, artist, line, playback, packageName, position).also { state = it }
+        return track.copy(line = line).also { state = it }
     }
 
     private fun readPublishedLyrics(chosen: Session, snapshot: List<Notice>, candidates: List<Session>): Lyrics.Published? {

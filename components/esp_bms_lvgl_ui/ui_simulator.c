@@ -335,9 +335,116 @@ static bool simulator_navigation_page_smoke(void)
            !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_NAVIGATION);
 }
 
+static bool simulator_music_marquee_smoke(void)
+{
+    const uint32_t track = 20;
+    const uint16_t viewport = s_ui.width * 7 / 8;
+    const uint16_t width = (viewport + 25U) & ~1U;
+    const uint16_t height = ((s_ui.height - 120) * 36 + 99) / 100 -
+                            (s_ui.height - 120) * 17 / 100;
+    const uint16_t count = width * height;
+    const uint8_t title[] = { 0xf7, count & 255U, count >> 8 };
+    const uint8_t line[] = { 0x98 }; /* 10 个同色像素，用于短歌词和短标题。 */
+    lv_obj_t *old_page = lv_obj_get_child(s_ui.music_page, -1);
+    if (esp_bms_lvgl_ui_companion_music(1, 2, 2, 10, 1, 0, line, sizeof(line)) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(0, 2, track, 0, 0, 0, NULL, 0) != ESP_OK ||
+        (4096U * height > 153600U &&
+         esp_bms_lvgl_ui_companion_music(1, 0, track, 4096, height, 0, title, 1) != ESP_ERR_INVALID_ARG) ||
+        esp_bms_lvgl_ui_companion_music(1, 2, 2, 0, 0, 0, NULL, 0) != ESP_ERR_INVALID_STATE ||
+        esp_bms_lvgl_ui_companion_music(3, 1, 2, 0, 0, 0, NULL, 0) != ESP_ERR_INVALID_STATE ||
+        esp_bms_lvgl_ui_companion_music(2, 0, 2, 0, 0, 0, NULL, 0) != ESP_ERR_INVALID_STATE ||
+        esp_bms_lvgl_ui_companion_music(1, 0, track, width, height, 0, title, 1) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(1, 1, track, 0, 0, 0, NULL, 0) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) != ESP_ERR_INVALID_STATE ||
+        lv_obj_get_child(s_ui.music_page, -1) != old_page || lv_obj_get_child_count(old_page) != 5 ||
+        esp_bms_lvgl_ui_companion_music(1, 0, track, width + 2U, height, 1, title + 1, 2) != ESP_ERR_INVALID_ARG ||
+        esp_bms_lvgl_ui_companion_music(1, 0, track, width, height, 1, title + 1, 2) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) != ESP_OK) {
+        return false;
+    }
+    lv_obj_t *view = lv_obj_get_child(s_ui.music_page, -1);
+    lv_obj_t *clip = lv_obj_get_child(view, -1);
+    lv_obj_t *strip = lv_obj_get_child(clip, 0);
+    if (!strip || !lv_obj_check_type(strip, &lv_image_class)) return false;
+    lv_obj_update_layout(clip);
+    const lv_anim_t *anim = lv_anim_get(strip, NULL);
+    if (lv_obj_get_child_count(view) != 3 || !anim || anim->end_value != -(int32_t)(width - viewport) ||
+        anim->reverse_duration == 0 || lv_obj_get_width(clip) != viewport || lv_obj_get_height(clip) != height ||
+        lv_obj_get_y(clip) != (s_ui.height - 120) * 17 / 100 || lv_obj_has_flag(clip, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+        return false;
+    }
+    lv_obj_set_x(strip, -10);
+    if (esp_bms_lvgl_ui_companion_music(1, 2, track, 10, 1, 0, line, sizeof(line)) != ESP_OK ||
+        lv_obj_get_child_count(view) != 4 || lv_obj_get_child(view, 2) != clip) return false;
+    lv_obj_update_layout(clip);
+    if (lv_obj_get_x(strip) != -10 || lv_anim_get(strip, NULL) != anim) return false;
+
+    /* 页面重建后仍能恢复已提交的图，并继续接收同一首歌词。 */
+    move_to_page(ESP_BMS_LVGL_PAGE_NAVIGATION, false);
+    move_to_page(ESP_BMS_LVGL_PAGE_MUSIC, false);
+    if (esp_bms_lvgl_ui_companion_music(3, 2, track, 0, 0, 0, NULL, 0) != ESP_OK) return false;
+    view = lv_obj_get_child(s_ui.music_page, -1);
+    clip = lv_obj_get_child(view, 2);
+    strip = lv_obj_get_child(clip, 0);
+    if (!strip || !lv_anim_get(strip, NULL) || lv_obj_get_child_count(view) != 4) return false;
+
+    /* 重新接收一个短标题，并在一次提交中移除旧动画和旧歌词。 */
+    if (esp_bms_lvgl_ui_companion_music(0, 2, track + 1, 0, 0, 0, NULL, 0) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(1, 0, track + 1, 10, 1, 0, line, sizeof(line)) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(1, 1, track + 1, 0, 0, 0, NULL, 0) != ESP_OK ||
+        esp_bms_lvgl_ui_companion_music(2, 0, track + 1, 0, 0, 0, NULL, 0) != ESP_OK) return false;
+    clip = lv_obj_get_child(view, -1);
+    strip = lv_obj_get_child(clip, 0);
+    return lv_obj_get_child_count(view) == 3 && strip && lv_obj_check_type(strip, &lv_image_class) &&
+           !lv_anim_get(strip, NULL);
+}
+
+static uint32_t simulator_music_tick;
+
+static uint32_t simulator_music_get_tick(void)
+{
+    return simulator_music_tick;
+}
+
+static bool simulator_music_lifetime_smoke(void)
+{
+    const lv_tick_get_cb_t saved_clock = lv_tick_get_cb();
+    simulator_music_tick = lv_tick_get();
+    lv_tick_set_cb(simulator_music_get_tick);
+    bool playing = false;
+    simulator_music_tick += 30000U;
+    bool ok = esp_bms_lvgl_ui_companion(0, "ping", 0, 0, 0, 0, NULL, 0) == ESP_OK;
+    simulator_music_tick += 16000U;
+    ok = ok && companion_music_playing(&playing) && playing &&
+         esp_bms_lvgl_ui_companion_music(0, 1, 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+         esp_bms_lvgl_ui_companion_music(1, 0, 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+         esp_bms_lvgl_ui_companion_music(1, 1, 1, 0, 0, 0, NULL, 0) == ESP_OK;
+    simulator_music_tick += 15000U;
+    ok = ok && esp_bms_lvgl_ui_companion_music(2, 0, 1, 0, 0, 0, NULL, 0) == ESP_ERR_INVALID_STATE &&
+         companion_music_playing(&playing) && playing;
+    simulator_music_tick += 30000U;
+    ok = ok && esp_bms_lvgl_ui_companion_music(3, 2, 21, 0, 0, 0, NULL, 0) == ESP_ERR_INVALID_STATE &&
+         !companion_music_playing(&playing);
+    lv_tick_set_cb(saved_clock);
+
+    /* 重连可使用新的曲目标识。尺寸改变会使之前提交的数据失效。 */
+    ok = ok && esp_bms_lvgl_ui_companion_music(0, 1, 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+         esp_bms_lvgl_ui_companion_music(1, 0, 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+         esp_bms_lvgl_ui_companion_music(1, 1, 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+         esp_bms_lvgl_ui_companion_music(2, 0, 1, 0, 0, 0, NULL, 0) == ESP_OK &&
+         companion_music_playing(&playing) && !playing;
+    const int32_t saved_width = s_ui.width;
+    s_ui.width += 2;
+    ok = ok && esp_bms_lvgl_ui_companion(0, "ping", 0, 0, 0, 0, NULL, 0) == ESP_OK &&
+         esp_bms_lvgl_ui_companion_music(3, 2, 1, 0, 0, 0, NULL, 0) == ESP_ERR_INVALID_STATE;
+    s_ui.width = saved_width;
+    return ok;
+}
+
 bool esp_bms_lvgl_ui_simulator_music_smoke(void)
 {
-    const uint8_t pixels[] = { 0x1b }; // 两个同色像素，验证旧 RLE 格式和新状态共用同一帧。
+    const uint8_t pixels[] = { 0x1b };
+    const uint8_t trailing_run[] = { 0x1b, 0xfb };
     const char *toggle_icon = LV_SYMBOL_PLAY LV_SYMBOL_PAUSE;
     const bool saved_hid = s_ui.last_snapshot.ble_media_hid_connected;
     const bool saved_suspended = s_ui.last_snapshot.ble_media_hid_suspended;
@@ -349,18 +456,19 @@ bool esp_bms_lvgl_ui_simulator_music_smoke(void)
     lv_obj_t *icon = s_ui.music_control_icons[1];
     uint32_t id = 0, action = 0;
     bool ok = button && icon &&
-        esp_bms_lvgl_ui_companion(0, "begin", 1, 2, 1, 0, NULL, 0) == ESP_OK &&
-        esp_bms_lvgl_ui_companion(0, "chunk", 1, 0, 0, 0, pixels, sizeof(pixels)) == ESP_OK &&
-        esp_bms_lvgl_ui_companion(0, "commit", 1, 0, 0, 0, NULL, 0) == ESP_OK &&
-        lv_obj_check_type(lv_obj_get_child(s_ui.music_page, -1), &lv_image_class) &&
+        esp_bms_lvgl_ui_companion_music(0, 0, 0, 0, 0, 0, NULL, 0) == ESP_ERR_INVALID_ARG &&
+        esp_bms_lvgl_ui_companion_music(0, 0, 2, 0, 0, 0, NULL, 0) == ESP_OK &&
+        esp_bms_lvgl_ui_companion_music(1, 0, 2, 3, 1, 0, pixels, sizeof(pixels)) == ESP_ERR_INVALID_ARG &&
+        esp_bms_lvgl_ui_companion_music(1, 0, 2, 2, 1, 0, trailing_run, sizeof(trailing_run)) == ESP_ERR_INVALID_ARG &&
+        esp_bms_lvgl_ui_companion_music(1, 0, 2, 2, 1, 0, pixels, sizeof(pixels)) == ESP_OK &&
+        esp_bms_lvgl_ui_companion_music(2, 0, 2, 0, 0, 0, NULL, 0) == ESP_ERR_INVALID_STATE &&
+        esp_bms_lvgl_ui_companion_music(1, 1, 2, 2, 1, 0, pixels, sizeof(pixels)) == ESP_OK &&
+        esp_bms_lvgl_ui_companion_music(2, 0, 2, 0, 0, 0, NULL, 0) == ESP_OK &&
+        esp_bms_lvgl_ui_companion(0, "ping", 0, 0, 0, 0, NULL, 0) == ESP_OK &&
         strcmp(lv_label_get_text(icon), toggle_icon) == 0 &&
         strcmp(lv_label_get_text(s_ui.music_status), ui_t("已连接", "Connected")) == 0 &&
         !lv_obj_has_state(button, LV_STATE_DISABLED) &&
-        esp_bms_lvgl_ui_companion(0, "begin", 2, 2, 1, 0, NULL, 0) == ESP_OK &&
-        esp_bms_lvgl_ui_companion_commit_music(2, true) == ESP_ERR_INVALID_ARG &&
-        strcmp(lv_label_get_text(icon), toggle_icon) == 0 &&
-        esp_bms_lvgl_ui_companion(0, "chunk", 2, 0, 0, 0, pixels, sizeof(pixels)) == ESP_OK &&
-        esp_bms_lvgl_ui_companion_commit_music(2, true) == ESP_OK &&
+        esp_bms_lvgl_ui_companion_music(3, 2, 2, 0, 0, 0, NULL, 0) == ESP_OK &&
         strcmp(lv_label_get_text(icon), LV_SYMBOL_PAUSE) == 0;
     if (ok) {
         lv_obj_send_event(button, LV_EVENT_CLICKED, NULL);
@@ -368,9 +476,7 @@ bool esp_bms_lvgl_ui_simulator_music_smoke(void)
         ok = id != 0 && action == 2 &&
             esp_bms_lvgl_ui_companion(0, "ack", id, 0, 0, 0, NULL, 0) == ESP_OK &&
             strcmp(lv_label_get_text(icon), LV_SYMBOL_PAUSE) == 0 &&
-            esp_bms_lvgl_ui_companion(0, "begin", 3, 2, 1, 0, NULL, 0) == ESP_OK &&
-            esp_bms_lvgl_ui_companion(0, "chunk", 3, 0, 0, 0, pixels, sizeof(pixels)) == ESP_OK &&
-            esp_bms_lvgl_ui_companion_commit_music(3, false) == ESP_OK &&
+            esp_bms_lvgl_ui_companion_music(3, 1, 2, 0, 0, 0, NULL, 0) == ESP_OK &&
             strcmp(lv_label_get_text(icon), LV_SYMBOL_PLAY) == 0;
     }
     if (ok) {
@@ -384,11 +490,13 @@ bool esp_bms_lvgl_ui_simulator_music_smoke(void)
         esp_bms_lvgl_ui_companion_action(&id, &action);
         ok = ok && id == 0;
     }
+    ok = ok && simulator_music_marquee_smoke() && simulator_music_lifetime_smoke();
     const bool cleared = esp_bms_lvgl_ui_companion(0, "clear", 0, 0, 0, 0, NULL, 0) == ESP_OK;
     s_ui.last_snapshot.ble_media_hid_connected = saved_hid;
     s_ui.last_snapshot.ble_media_hid_suspended = saved_suspended;
     set_music_page(&s_ui.last_snapshot);
-    return ok && cleared && strcmp(lv_label_get_text(icon), toggle_icon) == 0;
+    icon = s_ui.music_control_icons[1];
+    return ok && cleared && icon && strcmp(lv_label_get_text(icon), toggle_icon) == 0;
 }
 
 bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void)

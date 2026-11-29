@@ -34,6 +34,16 @@ class DeviceBleSessionTest {
         assertNull(assembler.accept(byteArrayOf(1) + "hello ".toByteArray()))
         assertArrayEquals("hello world".toByteArray(), assembler.accept(byteArrayOf(2) + "world".toByteArray()))
     }
+
+    @Test fun musicFramesKeepBinaryPayloadAndMarkEveryFragment() {
+        val payload = ByteArray(DeviceBleSession.MAX_REQUEST_BYTES) { it.toByte() }
+        val fragments = bleRequestFragments(payload, 128, music = true)
+
+        assertEquals(listOf(5, 4, 4, 4, 6), fragments.map { it[0].toInt() })
+        assertArrayEquals(payload, fragments.flatMap { it.drop(1) }.toByteArray())
+        assertEquals(7, bleRequestFragments(byteArrayOf(0), 23, music = true).single()[0].toInt())
+    }
+
     @Test fun acceptsFullSettingsManifestAndRejectsOversize() {
         val payload = ByteArray(6144) { 65 }
         val assembler = BleResponseAssembler()
