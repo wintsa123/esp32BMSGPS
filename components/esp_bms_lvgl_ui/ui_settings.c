@@ -243,10 +243,6 @@ void settings_detail_chrome_show(settings_detail_id_t detail_id)
 {
     label_set_text_if_changed(s_ui.settings_detail_title,
                               settings_detail_title_text(detail_id));
-    const bool show_boot_preview =
-        detail_id == SETTINGS_DETAIL_SYSTEM &&
-        s_ui.settings_system_view == (uint8_t)SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION;
-    set_obj_hidden(s_ui.settings_boot_preview_button, !show_boot_preview);
     set_obj_hidden(s_ui.settings_detail_header, false);
     set_obj_hidden(s_ui.settings_detail_edge_zone, false);
     settings_navigation_set_hidden(false, false);
@@ -1689,7 +1685,7 @@ void settings_show_dashboard_detail(void)
     const int32_t row_h = s_ui.width < s_ui.height ? SETTINGS_DETAIL_ROW_H_PORTRAIT :
                                                      SETTINGS_DETAIL_ROW_H_LANDSCAPE;
     const esp_bms_dashboard_snapshot_t *snapshot = settings_current_snapshot();
-    const size_t row_count = 2U
+    const size_t row_count = 1U
 #if ESP_BMS_FEATURE_GPS && ESP_BMS_FEATURE_CONTROLLER
                              + 1U
 #endif
@@ -1703,12 +1699,6 @@ void settings_show_dashboard_detail(void)
     lv_obj_t *card = settings_list_card(s_ui.settings_detail, card_x, 12, card_w, row_h,
                                         row_count);
     size_t row_index = 0U;
-    settings_controller_style_row(card,
-                                  (int32_t)row_index++ * row_h,
-                                  card_w,
-                                  row_h,
-                                  settings_dashboard_style_label(
-                                      speed_dashboard_style_from_snapshot(snapshot)));
     settings_speed_unit_row(card,
                             (int32_t)row_index++ * row_h,
                             card_w,

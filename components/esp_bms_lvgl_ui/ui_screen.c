@@ -10,10 +10,7 @@ static void page_transition_hide(void);
 static void invalidate_dashboard_viewport(void)
 {
 #if CONFIG_ESP_BMS_LVGL_UI_DRAG_FULL_INVALIDATE
-    if (!s_ui.root ||
-        (UI_FLAG(LAST_SNAPSHOT_VALID) &&
-         speed_dashboard_style_from_snapshot(&s_ui.last_snapshot) ==
-             ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE)) {
+    if (!s_ui.root) {
         return;
     }
 
@@ -864,9 +861,9 @@ static void page_scroll_event_cb(lv_event_t *event)
         page_transition_show();
         s_ui.drag_last_sample_log_ms = lv_tick_get();
 #if CONFIG_ESP_BMS_LVGL_UI_DRAG_DIAGNOSTICS
-        s_ui.speed_art_draw_count = 0U;
-        s_ui.speed_art_draw_max_us = 0U;
-        s_ui.speed_art_draw_elapsed_us = 0U;
+        s_ui.instrument_draw_count = 0U;
+        s_ui.instrument_draw_max_us = 0U;
+        s_ui.instrument_draw_elapsed_us = 0U;
         s_ui.drag_diagnostic_start_us = esp_timer_get_time();
         ESP_LOGI(TAG, "[drag] scroll_begin scroll_x=%ld page=%d",
                  (long)s_ui.drag_start_pages_x,
@@ -948,12 +945,12 @@ static void page_scroll_event_cb(lv_event_t *event)
         const int64_t diagnostic_elapsed_us = esp_timer_get_time() -
                                               s_ui.drag_diagnostic_start_us;
         ESP_LOGI(TAG,
-                 "[drag] perf elapsed_ms=%lld speed_art_draws=%lu draw_us=%llu "
+                 "[drag] perf elapsed_ms=%lld instrument_draws=%lu draw_us=%llu "
                  "draw_max_us=%lu heap_free=%u heap_min=%u heap_largest=%u full_invalidate=%d",
                  (long long)(diagnostic_elapsed_us / 1000),
-                 (unsigned long)s_ui.speed_art_draw_count,
-                 (unsigned long long)s_ui.speed_art_draw_elapsed_us,
-                 (unsigned long)s_ui.speed_art_draw_max_us,
+                 (unsigned long)s_ui.instrument_draw_count,
+                 (unsigned long long)s_ui.instrument_draw_elapsed_us,
+                 (unsigned long)s_ui.instrument_draw_max_us,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT),
@@ -973,20 +970,6 @@ static void page_scroll_event_cb(lv_event_t *event)
         }
         page_transition_expand(target);
     }
-}
-
-static void create_gps_page_content(void)
-{
-    snprintf(s_ui.gps_speed_buf, sizeof(s_ui.gps_speed_buf), "-");
-    snprintf(s_ui.gps_speed_unit_buf, sizeof(s_ui.gps_speed_unit_buf), "km/h");
-    snprintf(s_ui.gps_uptime_buf, sizeof(s_ui.gps_uptime_buf), "--:--");
-    s_ui.speed_soc_buf[0] = '\0';
-    snprintf(s_ui.speed_consumption_buf, sizeof(s_ui.speed_consumption_buf), "-- Wh/km");
-    s_ui.speed_controller_temp_buf[0] = '\0';
-    s_ui.speed_motor_temp_buf[0] = '\0';
-    snprintf(s_ui.speed_gear_buf, sizeof(s_ui.speed_gear_buf), "-");
-    memset(s_ui.speed_scale_buf, 0, sizeof(s_ui.speed_scale_buf));
-    create_gps_dashboard();
 }
 
 static void create_cast_page_content(void)
@@ -1361,34 +1344,7 @@ static void dashboard_battery_pointers_reset(void)
 static void dashboard_gps_pointers_reset(void)
 {
     s_ui.controller_page = NULL;
-    s_ui.speed = NULL;
-    s_ui.gps_detail = NULL;
-    s_ui.gps_speed_unit = NULL;
-    s_ui.speed_static_background = NULL;
-    s_ui.speed_art = NULL;
-    s_ui.fireblade_page = NULL;
-    s_ui.fireblade_time = NULL;
-    s_ui.fireblade_controller_temp = NULL;
-    s_ui.fireblade_motor_temp = NULL;
-    s_ui.fireblade_soc = NULL;
-    s_ui.fireblade_consumption = NULL;
-    s_ui.fireblade_consumption_unit = NULL;
-    s_ui.fireblade_range = NULL;
-    s_ui.fireblade_average_speed = NULL;
-    s_ui.fireblade_average_speed_unit = NULL;
-    s_ui.fireblade_date = NULL;
-    s_ui.fireblade_gear = NULL;
-    s_ui.fireblade_gear_unit = NULL;
-    s_ui.fireblade_speed = NULL;
-    s_ui.fireblade_speed_unit = NULL;
-    s_ui.fireblade_needle_black = NULL;
-    s_ui.fireblade_needle_red = NULL;
-    s_ui.speed_soc = NULL;
-    s_ui.speed_consumption = NULL;
-    s_ui.speed_controller_temp = NULL;
-    s_ui.speed_motor_temp = NULL;
-    s_ui.speed_gear = NULL;
-    memset(s_ui.speed_scale_labels, 0, sizeof(s_ui.speed_scale_labels));
+    s_ui.instrument_dashboard.object = NULL;
     s_ui.controller_speed = NULL;
     s_ui.controller_speed_unit = NULL;
     s_ui.controller_gear = NULL;
@@ -1396,9 +1352,6 @@ static void dashboard_gps_pointers_reset(void)
     s_ui.controller_rpm = NULL;
     s_ui.controller_temp = NULL;
     s_ui.controller_motor_temp = NULL;
-    s_ui.native_fireblade_dashboard = false;
-    s_ui.fireblade_needle_signature_valid = false;
-    s_ui.speed_art_signature_valid = false;
 }
 
 void dashboard_page_content_release(esp_bms_lvgl_page_t page)
@@ -1416,8 +1369,6 @@ void dashboard_page_content_release(esp_bms_lvgl_page_t page)
         break;
     case ESP_BMS_LVGL_PAGE_CONTROLLER:
     case ESP_BMS_LVGL_PAGE_GPS:
-        dashboard_static_cache_release_one(&s_ui.fireblade_static_cache);
-        dashboard_static_cache_release_one(&s_ui.speed_static_cache);
         lv_obj_clean(shell);
         dashboard_gps_pointers_reset();
         break;
@@ -1480,7 +1431,7 @@ void dashboard_page_content_ensure(esp_bms_lvgl_page_t page)
         create_battery_page_content();
         break;
     case ESP_BMS_LVGL_PAGE_GPS:
-        create_gps_page_content();
+        create_gps_dashboard();
         break;
     case ESP_BMS_LVGL_PAGE_CAST:
         create_cast_page_content();
@@ -1505,7 +1456,6 @@ void dashboard_page_content_ensure(esp_bms_lvgl_page_t page)
 #if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
             set_controller_dashboard(&s_ui.last_snapshot);
 #endif
-            set_gps_dashboard(&s_ui.last_snapshot);
             break;
         case ESP_BMS_LVGL_PAGE_CAST:
             set_cast_page(&s_ui.last_snapshot);
@@ -1789,35 +1739,6 @@ void create_screen(lv_display_t *display)
                                 COLOR_SETTINGS_TEXT,
                                 LV_PART_MAIN);
 
-    s_ui.settings_boot_preview_button = panel(s_ui.settings_detail_header,
-                                              s_ui.width - nav_x - nav_width,
-                                              nav_y,
-                                              nav_width,
-                                              SETTINGS_DETAIL_HEADER_H - nav_inset,
-                                              COLOR_SETTINGS_CARD);
-    lv_obj_set_style_radius(s_ui.settings_boot_preview_button, 6, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(s_ui.settings_boot_preview_button, 0, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_ui.settings_boot_preview_button,
-                              COLOR_SETTINGS_LIST,
-                              LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_set_ext_click_area(s_ui.settings_boot_preview_button, 4);
-    lv_obj_add_flag(s_ui.settings_boot_preview_button, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_ui.settings_boot_preview_button,
-                        settings_boot_preview_button_event_cb,
-                        LV_EVENT_CLICKED,
-                        NULL);
-    lv_obj_t *boot_preview_icon = label(s_ui.settings_boot_preview_button,
-                                        0,
-                                        settings_scaled_px(4),
-                                        nav_width,
-                                        SETTINGS_DETAIL_HEADER_H - settings_scaled_px(10),
-                                        &lv_font_montserrat_24);
-    lv_label_set_text(boot_preview_icon, LV_SYMBOL_PLAY);
-    lv_obj_set_style_text_align(boot_preview_icon, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_color(boot_preview_icon,
-                                COLOR_SETTINGS_ACCENT,
-                                LV_PART_MAIN);
-    set_obj_hidden(s_ui.settings_boot_preview_button, true);
     set_obj_hidden(s_ui.settings_detail_header, true);
 
     s_ui.settings_detail_edge_zone = lv_obj_create(s_ui.settings_page);

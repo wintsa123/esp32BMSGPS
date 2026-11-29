@@ -37,6 +37,8 @@
             </intent-filter>
         </activity>
         <activity-alias android:name=".MainActivity" android:targetActivity=".DashboardActivity" android:exported="true" />
+        <activity android:name=".InstrumentMarketActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
         <activity android:name=".CompanionActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".CompanionService" android:exported="false" android:foregroundServiceType="connectedDevice|location" />
         <service android:name=".CompanionNotificationListener" android:exported="false"

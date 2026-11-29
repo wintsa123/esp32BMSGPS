@@ -238,7 +238,7 @@ Options:
   --psram-mb N                 PSRAM size for custom hardware
   --partitions PATH            Existing partition CSV for custom hardware
   --modules ID[,ID...]         Optional modules
-  --dashboards ID[,ID...]      Included dashboard UIs (s1000rr,controller,fireblade)
+  --dashboards ID[,ID...]      Included dashboard UIs (controller)
   --gpio ROLE=PIN              Override a declared board GPIO role
   --input-gpio ROLE=PIN        Declare a custom board input GPIO role
   --output-gpio ROLE=PIN       Declare a custom board output GPIO role
@@ -558,7 +558,7 @@ validate_modules() {
 }
 
 validate_dashboards() {
-    local dashboard
+    local dashboard retired=false
     local -a dashboards=()
 
     resolve_dashboard_selection
@@ -566,6 +566,10 @@ validate_dashboards() {
     SELECTED_DASHBOARDS=()
     for dashboard in "${dashboards[@]}"; do
         [[ -n "$dashboard" ]] || continue
+        # 旧配置仍可构建，市场主题已移出固件编译选项。
+        case "$dashboard" in
+            s1000rr|fireblade) retired=true; continue ;;
+        esac
         is_id "$dashboard" || die "invalid dashboard id: $dashboard"
         load_record dashboard "$dashboard"
         require_keys RECORD SCHEMA_VERSION ID REQUIRES_MODULES REQUIRES_MODULES_ANY
@@ -577,7 +581,8 @@ validate_dashboards() {
     done
     CFG[DASHBOARDS]="$(printf '%s\n' "${SELECTED_DASHBOARDS[@]}" | LC_ALL=C sort -u | paste -sd, -)"
     if [[ -z "${CFG[DASHBOARDS]}" ]] && dashboards_are_available; then
-        die 'select at least one dashboard UI'
+        [[ "$retired" == true ]] || die 'select at least one dashboard UI'
+        CFG[DASHBOARDS]=controller
     fi
     return 0
 }
@@ -591,6 +596,7 @@ dashboards_are_available() {
 
 dashboard_is_available() {
     local dashboard="$1" module has_any=false
+    [[ "$dashboard" == controller ]] || return 1
 
     load_record dashboard "$dashboard"
     require_keys RECORD SCHEMA_VERSION ID REQUIRES_MODULES REQUIRES_MODULES_ANY
@@ -992,7 +998,7 @@ write_profile() {
     local profile="${CFG[PROFILE]}"
     local profile_dir="$BUILD_ROOT/$profile"
     local temporary backup partition_source sdkconfig_source role module main_requires profile_driver_requires display_cmake_component touch_cmake_component trimming communication_coprocessor
-    local audio_feature ble_feature bms_feature controller_feature gps_feature network_feature ota_feature cast_feature ble_media_hid_feature dashboard_s1000rr_feature dashboard_controller_feature dashboard_fireblade_feature
+    local audio_feature ble_feature bms_feature controller_feature gps_feature network_feature ota_feature cast_feature ble_media_hid_feature dashboard_controller_feature
 
     mkdir -p "$BUILD_ROOT"
     temporary="$(mktemp -d "$BUILD_ROOT/.${profile}.tmp.XXXXXX")"
@@ -1028,9 +1034,7 @@ write_profile() {
     ota_feature=0
     cast_feature=0
     ble_media_hid_feature=0
-    dashboard_s1000rr_feature=0
     dashboard_controller_feature=0
-    dashboard_fireblade_feature=0
     trimming="audio-component-excluded;legacy-runtime-untrimmed"
     if csv_has "${CFG[MODULES]}" gps; then
         main_requires="esp_bms_gps;${main_requires}"
@@ -1068,9 +1072,7 @@ write_profile() {
     if csv_has "${CFG[MODULES]}" ble-media-hid; then
         ble_media_hid_feature=1
     fi
-    csv_has "${CFG[DASHBOARDS]}" s1000rr && dashboard_s1000rr_feature=1
     csv_has "${CFG[DASHBOARDS]}" controller && dashboard_controller_feature=1
-    csv_has "${CFG[DASHBOARDS]}" fireblade && dashboard_fireblade_feature=1
     {
         printf 'set(ESP_BMS_PROFILE_ID "%s")\n' "$profile"
         printf 'set(ESP_BMS_SELECTED_MODULES "%s")\n' "${CFG[MODULES]}"
@@ -1086,9 +1088,7 @@ write_profile() {
         printf 'set(ESP_BMS_FEATURE_OTA %s CACHE BOOL "Firmware profile OTA feature" FORCE)\n' "$ota_feature"
         printf 'set(ESP_BMS_FEATURE_CAST %s CACHE BOOL "Firmware profile cast feature" FORCE)\n' "$cast_feature"
         printf 'set(ESP_BMS_FEATURE_BLE_MEDIA_HID %s CACHE BOOL "Firmware profile BLE HID media feature" FORCE)\n' "$ble_media_hid_feature"
-        printf 'set(ESP_BMS_FEATURE_DASHBOARD_S1000RR %s CACHE BOOL "Firmware profile S1000RR dashboard" FORCE)\n' "$dashboard_s1000rr_feature"
         printf 'set(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER %s CACHE BOOL "Firmware profile controller dashboard" FORCE)\n' "$dashboard_controller_feature"
-        printf 'set(ESP_BMS_FEATURE_DASHBOARD_FIREBLADE %s CACHE BOOL "Firmware profile Fireblade dashboard" FORCE)\n' "$dashboard_fireblade_feature"
         printf 'set(ESP_BMS_PROFILE_MAIN_REQUIRES "%s" CACHE STRING "Firmware profile component closure" FORCE)\n' "$main_requires"
         printf 'set(ESP_BMS_PROFILE_DRIVER_REQUIRES "%s" CACHE STRING "Firmware profile display and touch components" FORCE)\n' "$profile_driver_requires"
         printf 'set(ESP_BMS_PROFILE_DISPLAY_DRIVER "%s" CACHE STRING "Firmware profile display driver" FORCE)\n' "$display_driver"
@@ -1275,9 +1275,7 @@ catalog_option_description() {
         module:ota) zh='本地 Web OTA 更新（自动需要 network）'; en='Local web OTA update (automatically requires network)' ;;
         module:cast) zh='手机投屏'; en='Phone casting' ;;
         module:ble-media-hid) zh='BLE HID 媒体按键（免 App，系统蓝牙直接配对）'; en='BLE HID media keys (no app needed, pair via system Bluetooth)' ;;
-        dashboard:s1000rr) zh='宝马 S1000RR 速度仪表'; en='BMW S1000RR speed dashboard' ;;
         dashboard:controller) zh='控制器监控仪表'; en='Controller monitoring dashboard' ;;
-        dashboard:fireblade) zh='本田火刃仪表'; en='Honda Fireblade dashboard' ;;
         *) zh='目录中的可选项'; en='Catalog option' ;;
     esac
     [[ "$LANGUAGE" == en ]] && printf '%s' "$en" || printf '%s' "$zh"

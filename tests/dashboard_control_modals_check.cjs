@@ -1,8 +1,10 @@
 const assert=require('node:assert/strict');
-const {chromium}=require('/vol1/1000/.tools/battery-browser/node_modules/playwright');
+let chromium;
+try { ({chromium} = require('playwright')); }
+catch { ({chromium} = require('/vol1/1000/.tools/battery-browser/node_modules/playwright')); }
 (async()=>{const browser=await chromium.launch({headless:true,args:['--no-sandbox']});try{
  const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
- await page.goto('http://127.0.0.1:8787/');await page.getByRole('button',{name:'功能',exact:true}).click();
+ await page.goto(process.env.DASHBOARD_PREVIEW_URL || 'http://127.0.0.1:8787/');await page.getByRole('button',{name:'功能',exact:true}).click();
  const controls=page.getByRole('region',{name:'面板功能控制'});
  const closeCentered = async label => {
   const samples = await page.locator('.dashboard-sheet.center').evaluate(async (sheet, label) => {
@@ -24,9 +26,7 @@ const {chromium}=require('/vol1/1000/.tools/battery-browser/node_modules/playwri
   assert(samples.length>0,'sample the exit animation');
   assert(samples.every(frame=>frame.center&&Math.abs(frame.x)<2&&Math.abs(frame.y)<2&&Math.abs(frame.height)<15),'confirmation stays centered with its content throughout exit');
  };
- await controls.locator('summary').filter({hasText:'仪表'}).click();
- assert.equal(await controls.locator('#control-dashboard_style').innerText(),'仪表样式\n宝马 S1000RR\n›');
- await controls.locator('summary').filter({hasText:'蓝牙'}).click();
+ assert.equal(await controls.locator('#control-dashboard_style, #control-boot_style').count(),0);
  await controls.locator('#control-bluetooth').click();
  const action=page.getByRole('dialog',{name:'开启蓝牙广播',exact:true});await action.waitFor();
  assert.equal(await page.locator('.toast').count(),0,'opening confirmation must not execute');
@@ -43,28 +43,7 @@ const {chromium}=require('/vol1/1000/.tools/battery-browser/node_modules/playwri
  await closeCentered('确认执行');
  await page.locator('.toast').filter({hasText:'模拟操作完成，未发送到设备'}).waitFor();
  await action.waitFor({state:'detached'});
- await controls.locator('#control-dashboard_style').click();
- const modal=page.getByRole('dialog',{name:'仪表样式',exact:true});await modal.waitFor();
- assert.equal(await modal.locator('.sheet-head button').count(),0);
- assert.equal(await modal.locator('input').count(),0);
- assert.equal(await modal.getByRole('radio').count(),3);
- assert(await modal.locator('img').evaluateAll(images=>images.every(i=>i.complete&&i.naturalWidth>0)));
- await modal.getByRole('radio',{name:'本田火刃',exact:true}).click();
- assert.equal(await modal.getByRole('radio',{name:'本田火刃',exact:true}).getAttribute('aria-checked'),'true');
- await page.waitForTimeout(350);
- const bounds=await modal.boundingBox();const phone=await page.locator('#phone').boundingBox();
- assert(bounds.height<phone.height*.82&&bounds.y>phone.y+phone.height*.15,'compact bottom modal');
- await page.screenshot({path:'preview/control-style-picker.png',animations:'disabled'});
- await modal.getByRole('button',{name:'应用',exact:true}).click();
- await page.locator('.toast').filter({hasText:'模拟操作完成，未发送到设备'}).waitFor();
- await modal.getByRole('button',{name:'取消',exact:true}).click();await modal.waitFor({state:'detached'});
- await controls.locator('summary').filter({hasText:'系统'}).click();
- await controls.locator('#control-boot_style').click();
- const boot=page.getByRole('dialog',{name:'开机动画',exact:true});
- await boot.getByRole('radio',{name:'宝马开机',exact:true}).click();
- await boot.getByRole('button',{name:'应用',exact:true}).click();await page.locator('.toast').filter({hasText:'模拟操作完成，未发送到设备'}).waitFor();
- await page.keyboard.press('Escape');await boot.waitFor({state:'detached'});
- await controls.locator('summary').filter({hasText:'控制器'}).click();await controls.locator('#control-ratio').click();
+ await controls.locator('#control-ratio').click();
  const numeric=page.getByRole('dialog',{name:'传动比 × 100',exact:true});await numeric.getByRole('spinbutton').fill('250');
  await page.waitForTimeout(350);await page.screenshot({path:'preview/control-number-modal.png',animations:'disabled'});
  assert.equal(await numeric.locator('[data-back]').count(),0);
@@ -73,7 +52,6 @@ const {chromium}=require('/vol1/1000/.tools/battery-browser/node_modules/playwri
  await page.keyboard.press('Escape');await numeric.waitFor({state:'detached'});
  await controls.locator('#control-ratio').click();assert.equal(await numeric.getByRole('spinbutton').inputValue(),'100','dismiss cancels draft');
  await page.keyboard.press('Escape');await numeric.waitFor({state:'detached'});
- await controls.locator('summary').filter({hasText:'BMS 设置'}).click();
  await controls.locator('#control-bms_disconnect').click();
  const confirm=page.getByRole('dialog',{name:'断开保护板',exact:true});await confirm.getByRole('button',{name:'取消',exact:true}).last().click();await confirm.waitFor({state:'detached'});
  await page.waitForFunction(()=>!document.getElementById('scroll').inert);
@@ -84,5 +62,5 @@ const {chromium}=require('/vol1/1000/.tools/battery-browser/node_modules/playwri
  assert.equal(await theme.locator('.sheet-head button').count(),0);
  await page.keyboard.press('Escape');await theme.waitFor({state:'hidden'});
  await page.waitForFunction(()=>document.activeElement===document.querySelector('.theme-trigger'));
- console.log('PASS: centered action confirmations, cancel without execution, focus restoration, style names/images/radio choices, compact numeric bottom modal, keyboard dismissal, draft cancellation, narrow layout, confirmation');
+ console.log('PASS: centered action confirmations, cancel without execution, focus restoration, compact numeric bottom modal, keyboard dismissal, draft cancellation, narrow layout, confirmation');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

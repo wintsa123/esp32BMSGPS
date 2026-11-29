@@ -28,12 +28,6 @@ LV_FONT_DECLARE(wlanJZ);
 #if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
 LV_FONT_DECLARE(controller_digits_72);
 #endif
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-LV_FONT_DECLARE(fireblade_digits_64);
-LV_FONT_DECLARE(fireblade_info_digits_12);
-LV_FONT_DECLARE(fireblade_info_units_8);
-LV_FONT_DECLARE(fireblade_scale_digits_14);
-#endif
 LV_FONT_DECLARE(settings_zh_10);
 LV_FONT_DECLARE(settings_zh_13);
 LV_FONT_DECLARE(settings_zh_16);
@@ -117,7 +111,6 @@ LV_FONT_DECLARE(settings_zh_18);
 #define SETTINGS_CHOICE_ROW_H_LANDSCAPE settings_scaled_px(SETTINGS_CHOICE_ROW_H_LANDSCAPE_BASE)
 #define SETTINGS_LIST_MARGIN_X settings_scaled_px(SETTINGS_LIST_MARGIN_X_BASE)
 #define SETTINGS_LIST_PAD_Y settings_scaled_px(SETTINGS_LIST_PAD_Y_BASE)
-#define SETTINGS_BOOT_PREVIEW_TIMER_MS 20U
 #define QUICK_BRIGHTNESS_MIN 10
 #define QUICK_BRIGHTNESS_MAX 100
 #define QUICK_VOLUME_MIN 0
@@ -153,22 +146,8 @@ LV_FONT_DECLARE(settings_zh_18);
 #define QUICK_LOCK_ICON_W 24
 #define QUICK_LOCK_ICON_H 28
 #define DASHBOARD_CELL_STAT_COUNT 4U
-#define SPEED_DASHBOARD_SEGMENT_COUNT 48U
-#define SPEED_DASHBOARD_DANGER_START \
-    ((SPEED_DASHBOARD_SEGMENT_COUNT * 7U) / 8U)
-#define SPEED_DASHBOARD_MINOR_TICK_STEP (SPEED_DASHBOARD_SEGMENT_COUNT / 16U)
-#define SPEED_DASHBOARD_MAJOR_TICK_STEP (SPEED_DASHBOARD_SEGMENT_COUNT / 4U)
-#define SPEED_DASHBOARD_BAND_OVERLAP 4
-#define SPEED_DASHBOARD_SCALE_LABEL_COUNT 6U
-#define FIREBLADE_ARC_START_ANGLE 120
-#define FIREBLADE_ARC_SWEEP_ANGLE 234
-#define FIREBLADE_SPEED_TICK_COUNT 18U
-#define FIREBLADE_SCALE_LABEL_COUNT ((FIREBLADE_SPEED_TICK_COUNT / 2U) + 1U)
-#define FIREBLADE_GEAR_RADIUS 29
 #define BOOT_CHARGE_SEGMENT_COUNT 10U
 #define OTA_BAR_SEGMENT_COUNT 20U
-#define BOOT_GAUGE_BMW_RR_PERCENT 32U
-#define BOOT_GAUGE_BRAND_INTRO_PERCENT 40U
 #define DASHBOARD_CELL_KEY_BITMAP_W 28
 #define DASHBOARD_CELL_KEY_BITMAP_H 16
 #define DASHBOARD_CELL_KEY_BITMAP_BYTES \
@@ -177,10 +156,6 @@ LV_FONT_DECLARE(settings_zh_18);
 #define DASHBOARD_STATIC_CACHE_HEIGHT 320U
 #define DASHBOARD_STATIC_CACHE_BYTES \
     (DASHBOARD_STATIC_CACHE_WIDTH * DASHBOARD_STATIC_CACHE_HEIGHT * sizeof(uint16_t))
-#define SPEED_DASHBOARD_STATIC_LANDSCAPE_WIDTH 320U
-#define SPEED_DASHBOARD_STATIC_LANDSCAPE_HEIGHT 240U
-#define SPEED_DASHBOARD_STATIC_LANDSCAPE_BYTES \
-    (SPEED_DASHBOARD_STATIC_LANDSCAPE_WIDTH * SPEED_DASHBOARD_STATIC_LANDSCAPE_HEIGHT * sizeof(uint16_t))
 
 typedef enum {
     QUICK_LAYOUT_PORTRAIT = 0,
@@ -196,12 +171,6 @@ _Static_assert(DASHBOARD_CELL_STAT_COUNT <= 8,
                "dashboard cell draw buffer masks are stored in uint8_t");
 _Static_assert(DASHBOARD_STATIC_CACHE_BYTES == 307200U,
                "480x320 RGB565 dashboard cache size changed");
-_Static_assert(SPEED_DASHBOARD_STATIC_LANDSCAPE_BYTES == 153600U,
-               "320x240 RGB565 speed dashboard image size changed");
-_Static_assert(SPEED_DASHBOARD_SEGMENT_COUNT < 64U,
-               "speed dashboard segments must fit the render signature");
-_Static_assert((SPEED_DASHBOARD_SEGMENT_COUNT % 16U) == 0U,
-               "speed dashboard tick spacing requires 16 subdivisions");
 _Static_assert((ESP_BMS_LVGL_ROTATE_SAVE_DELAY_MS % QUICK_ROTATE_TOAST_TICK_MS) == 0U,
                "rotate toast countdown expects whole-second ticks");
 
@@ -257,7 +226,6 @@ typedef enum {
 
 typedef enum {
     SETTINGS_DASHBOARD_VIEW_ROOT = 0,
-    SETTINGS_DASHBOARD_VIEW_STYLE_LIST,
     SETTINGS_DASHBOARD_VIEW_SPEED_UNIT_LIST,
     SETTINGS_DASHBOARD_VIEW_SPEED_SOURCE_LIST,
 } settings_dashboard_view_t;
@@ -339,7 +307,7 @@ _Static_assert(sizeof(esp_bms_boot_animation_style_t) == 4 &&
                    ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR == 1 &&
                    ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE == 2,
                "esp_bms_boot_animation_style_t ABI changed; update runtime consumers too");
-_Static_assert(sizeof(esp_bms_dashboard_snapshot_t) == 1752,
+_Static_assert(sizeof(esp_bms_dashboard_snapshot_t) == 1788,
                "dashboard snapshot ABI size changed; update all C consumers too");
 _Static_assert(ESP_BMS_LVGL_ACTION_NONE == 0,
                "esp_bms_lvgl_action_t value changed; update C action consumers too");
@@ -405,6 +373,16 @@ _Static_assert(ESP_BMS_LVGL_ACTION_PHONE_MEDIA_PREVIOUS == 36 &&
                "esp_bms_lvgl_action_t value changed; update C action consumers too");
 
 typedef struct {
+    lv_obj_t *object;
+    esp_bms_instrument_theme_t theme;
+    esp_bms_speed_unit_t speed_unit;
+    int32_t speed_deci;
+    int16_t soc;
+    char gear;
+    bool sweep;
+} instrument_view_t;
+
+typedef struct {
     lv_display_t *display;
     lv_obj_t *root;
     lv_obj_t *staging_screen;
@@ -434,14 +412,12 @@ typedef struct {
     lv_obj_t *music_control_captions[5];
     lv_obj_t *controller_page;
     dashboard_static_cache_t battery_static_cache;
-    dashboard_static_cache_t fireblade_static_cache;
-    dashboard_static_cache_t speed_static_cache;
+    instrument_view_t instrument_dashboard;
+    instrument_view_t boot_instrument;
     lv_obj_t *boot_overlay;
     lv_obj_t *boot_status;
     lv_obj_t *boot_progress;
     lv_obj_t *boot_scan_line;
-    lv_obj_t *boot_brand_mark;
-    lv_obj_t *boot_rr_mark;
     lv_obj_t *boot_charge_segments[BOOT_CHARGE_SEGMENT_COUNT];
     lv_obj_t *ota_overlay;
     lv_obj_t *ota_status;
@@ -456,10 +432,7 @@ typedef struct {
     lv_obj_t *settings_detail_title;
     lv_obj_t *settings_gps_values[5];
     lv_obj_t *settings_detail_edge_zone;
-    lv_obj_t *settings_boot_preview_button;
-    lv_timer_t *settings_boot_preview_timer;
     lv_timer_t *settings_calibration_start_timer;
-    uint32_t settings_boot_preview_started_ms;
     lv_obj_t *settings_bms_popup;
     lv_obj_t *settings_bms_ble_status;
     lv_obj_t *settings_bms_ble_empty;
@@ -529,7 +502,6 @@ typedef struct {
     uint8_t quick_panel_item_local_override_flags;
     quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT];
 
-    lv_obj_t *speed;
     lv_obj_t *gps_state;
     lv_obj_t *bms_state;
     lv_obj_t *ap_state;
@@ -556,33 +528,6 @@ typedef struct {
     lv_obj_t *temperature;
     lv_obj_t *temperature_values[ESP_BMS_BMS_TEMP_MAX_COUNT];
     lv_obj_t *local_battery;
-    lv_obj_t *gps_detail;
-    lv_obj_t *gps_speed_unit;
-    lv_obj_t *speed_static_background;
-    lv_obj_t *speed_art;
-    lv_obj_t *fireblade_page;
-    lv_obj_t *fireblade_time;
-    lv_obj_t *fireblade_controller_temp;
-    lv_obj_t *fireblade_motor_temp;
-    lv_obj_t *fireblade_soc;
-    lv_obj_t *fireblade_consumption;
-    lv_obj_t *fireblade_consumption_unit;
-    lv_obj_t *fireblade_range;
-    lv_obj_t *fireblade_average_speed;
-    lv_obj_t *fireblade_average_speed_unit;
-    lv_obj_t *fireblade_date;
-    lv_obj_t *fireblade_gear;
-    lv_obj_t *fireblade_gear_unit;
-    lv_obj_t *fireblade_speed;
-    lv_obj_t *fireblade_speed_unit;
-    lv_obj_t *fireblade_needle_black;
-    lv_obj_t *fireblade_needle_red;
-    lv_obj_t *speed_soc;
-    lv_obj_t *speed_consumption;
-    lv_obj_t *speed_controller_temp;
-    lv_obj_t *speed_motor_temp;
-    lv_obj_t *speed_gear;
-    lv_obj_t *speed_scale_labels[SPEED_DASHBOARD_SCALE_LABEL_COUNT];
     lv_obj_t *controller_speed;
     lv_obj_t *controller_speed_unit;
     lv_obj_t *controller_gear;
@@ -597,28 +542,11 @@ typedef struct {
     char controller_rpm_buf[16];
     char controller_temp_buf[12];
     char controller_motor_temp_buf[12];
-    char gps_speed_buf[12];
-    char gps_speed_unit_buf[8];
-    char gps_uptime_buf[24];
     char boot_status_buf[24];
     char boot_progress_buf[8];
     char ota_status_buf[24];
     char ota_percent_buf[8];
     char ota_warning_buf[32];
-    char fireblade_time_buf[8];
-    char fireblade_controller_temp_buf[24];
-    char fireblade_motor_temp_buf[8];
-    char fireblade_soc_buf[8];
-    char fireblade_consumption_buf[12];
-    char fireblade_consumption_unit_buf[8];
-    char fireblade_range_buf[8];
-    char fireblade_average_speed_buf[8];
-    char fireblade_average_speed_unit_buf[8];
-    char fireblade_date_buf[24];
-    char fireblade_gear_buf[4];
-    char fireblade_gear_unit_buf[8];
-    char fireblade_speed_buf[8];
-    char fireblade_speed_unit_buf[8];
     char bms_soc_buf[8];
     char bms_capacity_buf[40];
     char bms_running_time_buf[32];
@@ -631,25 +559,10 @@ typedef struct {
     char bms_status_buf[16];
     char bms_range_buf[8];
     char bms_temperature_buf[ESP_BMS_BMS_TEMP_MAX_COUNT][8];
-    char speed_soc_buf[8];
-    char speed_consumption_buf[20];
-    char speed_controller_temp_buf[16];
-    char speed_motor_temp_buf[16];
-    char speed_gear_buf[8];
-    char speed_scale_buf[SPEED_DASHBOARD_SCALE_LABEL_COUNT][8];
-    lv_point_precise_t fireblade_tick_points[FIREBLADE_SCALE_LABEL_COUNT][2];
-    lv_point_precise_t fireblade_needle_black_points[3];
-    lv_point_precise_t fireblade_needle_red_points[3];
-    lv_point_t fireblade_needle_center;
-    int32_t fireblade_needle_radius;
-    uint32_t fireblade_needle_signature;
-    bool fireblade_needle_signature_valid;
-    uint32_t speed_art_signature;
-    bool speed_art_signature_valid;
 #if CONFIG_ESP_BMS_LVGL_UI_DRAG_DIAGNOSTICS
-    uint32_t speed_art_draw_count;
-    uint32_t speed_art_draw_max_us;
-    uint64_t speed_art_draw_elapsed_us;
+    uint32_t instrument_draw_count;
+    uint32_t instrument_draw_max_us;
+    uint64_t instrument_draw_elapsed_us;
     int64_t drag_diagnostic_start_us;
 #endif
     lv_obj_t *setup_ap_control_row;
@@ -664,7 +577,6 @@ typedef struct {
     bool controller_page_enabled;
     bool speed_page_renderable;
     bool native_bms_dashboard;
-    bool native_fireblade_dashboard;
     bool boot_active;
     bool ota_active;
     bool page_transition_expanding;
@@ -719,9 +631,7 @@ typedef struct {
     uint8_t quick_brightness_percent;
     uint8_t quick_volume_percent;
     uint8_t quick_rotate_toast_remaining_s;
-    uint8_t boot_animation_style;
     esp_bms_speed_unit_t boot_speed_unit;
-    esp_bms_speed_dashboard_style_t boot_dashboard_style;
     uint32_t flags;
     esp_bms_dashboard_snapshot_t last_snapshot;
     esp_bms_dashboard_snapshot_t deferred_snapshot;
@@ -777,7 +687,6 @@ typedef enum {
     SETTINGS_SYSTEM_VIEW_BRIGHTNESS,
     SETTINGS_SYSTEM_VIEW_VOLUME,
     SETTINGS_SYSTEM_VIEW_LEVEL_POSITION,
-    SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION,
     SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION,
 } settings_system_view_t;
 typedef struct {
@@ -854,21 +763,7 @@ extern const lv_color_t COLOR_DASHBOARD_TITLE;
 extern const lv_color_t COLOR_DASHBOARD_VALUE;
 extern const lv_color_t COLOR_STATUS_OK;
 extern const lv_color_t COLOR_CONTROLLER_VALUE;
-extern const lv_color_t COLOR_SPEED_BAND_DARK;
-extern const lv_color_t COLOR_SPEED_BAND_BLUE;
-extern const lv_color_t COLOR_SPEED_BAND_IDLE;
-extern const lv_color_t COLOR_SPEED_BAND_DANGER;
-extern const lv_color_t COLOR_SPEED_DIVIDER;
 extern const lv_image_dsc_t SPEED_DASHBOARD_STATIC_LANDSCAPE;
-extern const lv_color_t COLOR_SPEED_GPS_OK;
-extern const lv_color_t COLOR_FIREBLADE_RED;
-extern const lv_color_t COLOR_FIREBLADE_BLACK;
-extern const lv_color_t COLOR_FIREBLADE_BRIDGE;
-extern const lv_color_t COLOR_FIREBLADE_MODE;
-extern const lv_color_t COLOR_FIREBLADE_GRAY;
-extern const lv_color_t COLOR_FIREBLADE_DANGER_BG;
-extern const lv_color_t COLOR_FIREBLADE_GREEN;
-extern const lv_color_t COLOR_FIREBLADE_GEAR_BORDER;
 extern const lv_color_t COLOR_SETTINGS_BG;
 extern const lv_color_t COLOR_SETTINGS_CARD;
 extern const lv_color_t COLOR_SETTINGS_LIST;
@@ -881,7 +776,6 @@ extern const char *const DASHBOARD_TEMP_KEYS[ESP_BMS_BMS_TEMP_MAX_COUNT];
 extern const uint16_t BMS_SAFETY_BITS[ESP_BMS_BMS_SAFETY_COUNT];
 extern const char *const BMS_SAFETY_KEYS[ESP_BMS_BMS_SAFETY_COUNT];
 extern const char *const BMS_SAFETY_KEYS_EN[ESP_BMS_BMS_SAFETY_COUNT];
-extern const char *const FIREBLADE_SCALE_LABELS[FIREBLADE_SCALE_LABEL_COUNT];
 extern const quick_panel_item_t QUICK_PANEL_ITEMS[QUICK_PANEL_BUTTON_COUNT];
 /* 数组大小必须与 esp_bms_lvgl_ui.c 中的定义完全一致，否则 ARRAY_SIZE()
  * 会按声明大小遍历并越界（曾导致开机崩溃重启循环）。 */
@@ -899,7 +793,7 @@ extern const quick_panel_item_t QUICK_PANEL_ITEMS[QUICK_PANEL_BUTTON_COUNT];
 #define SETTINGS_BMS_TYPE_COUNT 8
 #define SETTINGS_CONTROLLER_TYPE_COUNT 17
 #define SETTINGS_SYSTEM_ROWS_COUNT \
-    (6 + CONFIG_ESP_BMS_LVGL_BRIDGE_BACKLIGHT_DIMMING + (ESP_BMS_FEATURE_AUDIO ? 1 : 0))
+    (5 + CONFIG_ESP_BMS_LVGL_BRIDGE_BACKLIGHT_DIMMING + (ESP_BMS_FEATURE_AUDIO ? 1 : 0))
 #define SETTINGS_ABOUT_ROWS_COUNT 3
 extern const settings_option_t SETTINGS_OPTIONS[SETTINGS_OPTIONS_COUNT];
 extern const settings_detail_row_t SETTINGS_HOTSPOT_ROWS[SETTINGS_HOTSPOT_ROWS_COUNT];
@@ -924,9 +818,6 @@ void ui_flag_set(uint8_t *flags, uint32_t index, bool enabled);
 bool ui_state_flag_get(ui_state_flag_t flag);
 void ui_state_flag_set(ui_state_flag_t flag, bool enabled);
 void clear_style(lv_obj_t *obj);
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-bool dashboard_native_landscape_enabled(void);
-#endif
 bool bms_native_landscape_enabled(void);
 bool bms_native_portrait_enabled(void);
 void dashboard_static_cache_release_one(dashboard_static_cache_t *cache);
@@ -1064,10 +955,6 @@ bool settings_controller_candidate_rows_changed( const esp_bms_dashboard_snapsho
 bool settings_controller_view_changed(const esp_bms_dashboard_snapshot_t *previous, const esp_bms_dashboard_snapshot_t *current, bool had_previous);
 
 /* ---- settings_pickers ---- */
-esp_bms_speed_dashboard_style_t speed_dashboard_style_from_snapshot( const esp_bms_dashboard_snapshot_t *snapshot);
-const char *settings_dashboard_style_label(esp_bms_speed_dashboard_style_t style);
-void settings_controller_style_option_event_cb(lv_event_t *event);
-void settings_show_controller_style_picker(void);
 void settings_speed_unit_button_event_cb(lv_event_t *event);
 void settings_speed_unit_option_event_cb(lv_event_t *event);
 void settings_show_speed_unit_picker(void);
@@ -1084,7 +971,6 @@ lv_obj_t *settings_speed_unit_row(lv_obj_t *parent, int32_t y, int32_t w, int32_
 #if ESP_BMS_FEATURE_GPS && ESP_BMS_FEATURE_CONTROLLER
 lv_obj_t *settings_speed_source_row(lv_obj_t *parent, int32_t y, int32_t w, int32_t h, const char *value);
 #endif
-void settings_controller_style_row(lv_obj_t *parent, int32_t y, int32_t w, int32_t h, const char *value);
 
 /* ---- settings_system ---- */
 const char *settings_bms_type_label(uint8_t type);
@@ -1106,10 +992,7 @@ void settings_bms_ble_candidate_event_cb(lv_event_t *event);
 void settings_bms_ble_refresh_event_cb(lv_event_t *event);
 void settings_system_slider_event_cb(lv_event_t *event);
 void settings_system_position_option_event_cb(lv_event_t *event);
-void settings_boot_preview_timer_cancel(void);
 void settings_calibration_start_timer_cancel(void);
-void settings_boot_preview_button_event_cb(lv_event_t *event);
-void settings_boot_animation_option_event_cb(lv_event_t *event);
 void settings_show_system_view(settings_system_view_t view);
 void settings_show_detail(settings_detail_id_t detail_id);
 void settings_option_event_cb(lv_event_t *event);
@@ -1129,19 +1012,16 @@ void set_controller_dashboard(const esp_bms_dashboard_snapshot_t *snapshot);
 lv_obj_t *controller_dashboard_label(lv_obj_t *parent, const char *text, int32_t x, int32_t y, int32_t w, int32_t h, const lv_font_t *font, lv_color_t color);
 void speed_dashboard_style_apply(const esp_bms_dashboard_snapshot_t *snapshot);
 
-/* ---- fireblade ---- */
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-void set_fireblade_dashboard(const esp_bms_dashboard_snapshot_t *snapshot);
-#endif
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-void create_fireblade_dashboard(void);
-#endif
 
 /* ---- speed ---- */
 void gps_label_set(lv_obj_t *label_obj, char *buffer, size_t buffer_len, const char *text);
-lv_point_t speed_dashboard_point(int32_t x, int32_t y);
-void speed_dashboard_draw_triangle(lv_layer_t *layer, lv_point_t p0, lv_point_t p1, lv_point_t p2, lv_color_t color);
-void set_gps_dashboard(const esp_bms_dashboard_snapshot_t *snapshot);
+bool instrument_theme_available(const esp_bms_instrument_theme_t *theme);
+void instrument_view_create(instrument_view_t *view, lv_obj_t *parent);
+void instrument_view_update(instrument_view_t *view, const esp_bms_dashboard_snapshot_t *snapshot);
+void instrument_view_sweep(instrument_view_t *view,
+                           const esp_bms_instrument_theme_t *theme,
+                           esp_bms_speed_unit_t speed_unit,
+                           uint8_t progress);
 void create_gps_dashboard(void);
 void speed_page_sync(const esp_bms_dashboard_snapshot_t *snapshot);
 
@@ -1164,10 +1044,6 @@ void dashboard_page_content_ensure(esp_bms_lvgl_page_t page);
 void create_screen(lv_display_t *display);
 
 /* ---- boot_ota ---- */
-bool boot_animation_style_is_available(uint8_t style);
-bool boot_animation_style_is_gauge(uint8_t style);
-esp_bms_speed_dashboard_style_t boot_gauge_dashboard_style(void);
-uint16_t boot_gauge_demo_speed(uint8_t progress_percent);
 esp_err_t esp_bms_lvgl_ui_boot_start(const esp_bms_dashboard_snapshot_t *snapshot);
 esp_err_t esp_bms_lvgl_ui_boot_update(uint8_t progress_percent, const char *status_text);
 esp_err_t esp_bms_lvgl_ui_boot_finish(const esp_bms_dashboard_snapshot_t *snapshot);

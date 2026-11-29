@@ -403,6 +403,7 @@ function Test-CsvContains([string]$List, [string]$Value) { return (Split-Csv $Li
 function ConvertTo-SortedCsv([string[]]$Values) { return (($Values | Where-Object { $_.Length -gt 0 } | Sort-Object -Unique) -join ',') }
 
 function Test-DashboardAvailable([System.Collections.IDictionary]$Config, [string]$Dashboard) {
+    if ($Dashboard -ne 'controller') { return $false }
     $Record = Get-Record 'dashboard' $Dashboard
     Assert-Keys $Record @('SCHEMA_VERSION', 'ID', 'REQUIRES_MODULES', 'REQUIRES_MODULES_ANY')
     foreach ($Module in Split-Csv $Record.REQUIRES_MODULES) {
@@ -790,7 +791,10 @@ function Validate-Config([System.Collections.IDictionary]$Config) {
     Resolve-DashboardSelection $Config
     $DashboardsAvailable = @(Get-AvailableDashboardIds $Config).Count -gt 0
     $SelectedDashboards = [System.Collections.Generic.List[string]]::new()
+    $RetiredDashboard = $false
     foreach ($Dashboard in Split-Csv $Config.DASHBOARDS) {
+        # 旧配置仍可构建，市场主题已移出固件编译选项。
+        if ($Dashboard -in @('s1000rr', 'fireblade')) { $RetiredDashboard = $true; continue }
         if (-not (Test-Id $Dashboard)) { Fail "invalid dashboard id: $Dashboard" }
         $DashboardRecord = Get-Record 'dashboard' $Dashboard
         Assert-Keys $DashboardRecord @('SCHEMA_VERSION', 'ID', 'REQUIRES_MODULES', 'REQUIRES_MODULES_ANY')
@@ -801,7 +805,10 @@ function Validate-Config([System.Collections.IDictionary]$Config) {
         [void]$SelectedDashboards.Add($Dashboard)
     }
     $Config.DASHBOARDS = ConvertTo-SortedCsv $SelectedDashboards.ToArray()
-    if ([string]::IsNullOrEmpty($Config.DASHBOARDS) -and $DashboardsAvailable) { Fail 'select at least one dashboard UI' }
+    if ([string]::IsNullOrEmpty($Config.DASHBOARDS) -and $DashboardsAvailable) {
+        if (-not $RetiredDashboard) { Fail 'select at least one dashboard UI' }
+        $Config.DASHBOARDS = 'controller'
+    }
     if ($Config.BOARD -eq 'custom') { Assert-CustomBoardGpioRoles $Config }
 }
 
@@ -864,9 +871,7 @@ function Write-Profile([System.Collections.IDictionary]$Config) {
     $CastFeature = 0
     $BleMediaHidFeature = 0
     $ClassicMediaHidFeature = 0
-    $DashboardS1000rrFeature = 0
     $DashboardControllerFeature = 0
-    $DashboardFirebladeFeature = 0
     $Trimming = 'audio-component-excluded;legacy-runtime-untrimmed'
     if ((Split-Csv $Config.MODULES) -contains 'gps') {
         $MainRequires = @('esp_bms_gps') + $MainRequires
@@ -900,9 +905,7 @@ function Write-Profile([System.Collections.IDictionary]$Config) {
     }
     if ((Split-Csv $Config.MODULES) -contains 'cast') { $CastFeature = 1 }
     if ((Split-Csv $Config.MODULES) -contains 'ble-media-hid') { $BleMediaHidFeature = 1 }
-    if ((Split-Csv $Config.DASHBOARDS) -contains 's1000rr') { $DashboardS1000rrFeature = 1 }
     if ((Split-Csv $Config.DASHBOARDS) -contains 'controller') { $DashboardControllerFeature = 1 }
-    if ((Split-Csv $Config.DASHBOARDS) -contains 'fireblade') { $DashboardFirebladeFeature = 1 }
     $Cmake = @(
         "set(ESP_BMS_PROFILE_ID `"$Profile`")"
         "set(ESP_BMS_SELECTED_MODULES `"$($Config.MODULES)`")"
@@ -918,9 +921,7 @@ function Write-Profile([System.Collections.IDictionary]$Config) {
         "set(ESP_BMS_FEATURE_OTA $OtaFeature CACHE BOOL `"Firmware profile OTA feature`" FORCE)"
         "set(ESP_BMS_FEATURE_CAST $CastFeature CACHE BOOL `"Firmware profile cast feature`" FORCE)"
         "set(ESP_BMS_FEATURE_BLE_MEDIA_HID $BleMediaHidFeature CACHE BOOL `"Firmware profile BLE HID media feature`" FORCE)"
-        "set(ESP_BMS_FEATURE_DASHBOARD_S1000RR $DashboardS1000rrFeature CACHE BOOL `"Firmware profile S1000RR dashboard`" FORCE)"
         "set(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER $DashboardControllerFeature CACHE BOOL `"Firmware profile controller dashboard`" FORCE)"
-        "set(ESP_BMS_FEATURE_DASHBOARD_FIREBLADE $DashboardFirebladeFeature CACHE BOOL `"Firmware profile Fireblade dashboard`" FORCE)"
         "set(ESP_BMS_PROFILE_MAIN_REQUIRES `"$($MainRequires -join ';')`" CACHE STRING `"Firmware profile component closure`" FORCE)"
         "set(ESP_BMS_PROFILE_DRIVER_REQUIRES `"$($DriverRequires -join ';')`" CACHE STRING `"Firmware profile display and touch components`" FORCE)"
         "set(ESP_BMS_PROFILE_DISPLAY_DRIVER `"$DisplayDriver`" CACHE STRING `"Firmware profile display driver`" FORCE)"
@@ -1282,9 +1283,7 @@ function Get-CatalogOptionDescription([string]$Kind, [string]$Id) {
         'module/ota' = @('本地 Web OTA 更新（自动需要 network）', 'Local web OTA update (automatically requires network)')
         'module/cast' = @('手机投屏', 'Phone casting')
         'module/ble-media-hid' = @('BLE HID 媒体按键（免 App，系统蓝牙直接配对）', 'BLE HID media keys (no app needed, pair via system Bluetooth)')
-        'dashboard/s1000rr' = @('宝马 S1000RR 速度仪表', 'BMW S1000RR speed dashboard')
         'dashboard/controller' = @('控制器监控仪表', 'Controller monitoring dashboard')
-        'dashboard/fireblade' = @('本田火刃仪表', 'Honda Fireblade dashboard')
     }
     $Label = $Labels["$Kind/$Id"]
     if ($null -eq $Label) { return $(if ($script:Language -eq 'en') { 'Catalog option' } else { '目录中的可选项' }) }

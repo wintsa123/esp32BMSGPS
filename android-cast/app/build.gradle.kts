@@ -30,7 +30,7 @@ val dashboardAssets by tasks.registering(Sync::class) {
     from(mainAssets)
     from(dashboardDist) {
         into("dashboard")
-        exclude("apk/**", "firmware/**", "web/**")
+        exclude("apk/**", "firmware/**", "web/**", "instrument-themes/**")
     }
     inputs.property("dashboardSource", dashboardDist.map { it.asFile.path })
     into(dashboardAssetsRoot)

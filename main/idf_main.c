@@ -100,8 +100,6 @@ static bool action_should_save_display_settings(esp_bms_lvgl_action_t action)
            action == ESP_BMS_LVGL_ACTION_SELECT_CONTROLLER_TYPE ||
            action == ESP_BMS_LVGL_ACTION_TOGGLE_CONTROLLER_CONNECTION ||
            action == ESP_BMS_LVGL_ACTION_TOGGLE_CONTROLLER_PAGE ||
-           action == ESP_BMS_LVGL_ACTION_SET_SPEED_DASHBOARD_STYLE ||
-           action == ESP_BMS_LVGL_ACTION_SET_BOOT_ANIMATION_STYLE ||
            action == ESP_BMS_LVGL_ACTION_START_CONTROLLER_BIND ||
            action == ESP_BMS_LVGL_ACTION_ADJUST_CONTROLLER_WHEEL ||
            action == ESP_BMS_LVGL_ACTION_ADJUST_CONTROLLER_RATIO ||
@@ -351,14 +349,13 @@ void app_main(void)
                                                    runtime.brightness_percent,
                                                    &runtime.snapshot));
     const int64_t boot_started_us = esp_timer_get_time();
-    const uint8_t boot_style = runtime.snapshot.boot_animation_style;
-    const bool timed_gauge = boot_style == ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR ||
-                             boot_style == ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
+    const bool themed_boot = runtime.snapshot.instrument_theme.layout != ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
+    const uint16_t theme_boot_ms = runtime.snapshot.instrument_theme.animation_ms;
     log_heap_state("first_ui");
 
     ESP_LOGI(TAG, "display path initialized");
     vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_PERIOD_MS));
-    if (!timed_gauge) {
+    if (!themed_boot) {
         boot_animation_update(15U, "DISPLAY READY");
         boot_animation_update(25U, "SETTINGS LOADED");
     }
@@ -366,17 +363,18 @@ void app_main(void)
 
     esp_bms_reset_log_checkpoint("module_start");
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_bms_module_registry_start(&runtime));
-    if (!timed_gauge) {
+    if (!themed_boot) {
         boot_animation_update(35U, "BLE START");
     }
 
     const bool gps_enabled = esp_bms_module_registry_gps_enabled();
-    if (gps_enabled || timed_gauge) {
+    if (gps_enabled || themed_boot) {
         const int64_t gps_probe_start_us = esp_timer_get_time();
         int64_t last_tick_us = gps_probe_start_us;
-        const int64_t gauge_end_us = boot_started_us + ESP_BMS_BOOT_ANIMATION_DURATION_MS * 1000LL;
+        const int64_t animation_end_us = boot_started_us + theme_boot_ms * 1000LL;
         const int64_t gps_probe_end_us = gps_probe_start_us + 3000LL * 1000LL;
-        const int64_t loop_end_us = gps_enabled ? gps_probe_end_us : gauge_end_us;
+        const int64_t loop_end_us = gps_enabled && gps_probe_end_us > animation_end_us
+                                        ? gps_probe_end_us : animation_end_us;
         while (last_tick_us < loop_end_us) {
             vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_PERIOD_MS));
             const int64_t now_us = esp_timer_get_time();
@@ -385,11 +383,11 @@ void app_main(void)
             const uint32_t tick_ms = elapsed_ms > 0U ? elapsed_ms : MAIN_LOOP_PERIOD_MS;
             (void)esp_bms_idf_runtime_tick(&runtime, tick_ms);
             esp_bms_module_registry_tick(&runtime, tick_ms);
-            if (timed_gauge) {
-                const uint8_t progress = now_us >= gauge_end_us
+            if (themed_boot) {
+                const uint8_t progress = now_us >= animation_end_us
                                              ? 100U
                                              : (uint8_t)((now_us - boot_started_us) * 100 /
-                                                         (gauge_end_us - boot_started_us));
+                                                         (animation_end_us - boot_started_us));
                 boot_animation_update(progress, "BOOT");
             } else {
                 const uint32_t probe_ms = now_us >= gps_probe_end_us
@@ -405,7 +403,7 @@ void app_main(void)
     if (gps_enabled) {
         (void)esp_bms_module_registry_gps_finish_startup_probe(&runtime);
     }
-    if (!timed_gauge) {
+    if (!themed_boot) {
         const char *ready = gps_enabled ? (esp_bms_module_registry_gps_is_available(&runtime)
                                                ? "GPS READY"
                                                : "GPS OFFLINE")
@@ -413,7 +411,7 @@ void app_main(void)
         boot_animation_update(92U, ready);
     }
     boot_animation_update(100U, "SYSTEM READY");
-    vTaskDelay(pdMS_TO_TICKS(timed_gauge ? ESP_BMS_BOOT_ANIMATION_READY_HOLD_MS : BOOT_READY_HOLD_MS));
+    vTaskDelay(pdMS_TO_TICKS(themed_boot ? ESP_BMS_BOOT_ANIMATION_READY_HOLD_MS : BOOT_READY_HOLD_MS));
 
     const esp_bms_display_service_command_t boot_finish_command = {
         .kind = ESP_BMS_DISPLAY_SERVICE_COMMAND_BOOT_FINISH,

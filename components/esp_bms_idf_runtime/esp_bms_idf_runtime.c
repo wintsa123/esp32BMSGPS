@@ -1,4 +1,5 @@
 #include "esp_bms_idf_runtime.h"
+#include "esp_bms_instrument_theme_package.h"
 #include "esp_bms_flashdb.h"
 #include "esp_bms_ble_media_hid.h"
 #include "esp_bms_cast_protocol.h"
@@ -99,8 +100,7 @@ static const char *TAG = "bms_idf_runtime";
 #define DISPLAY_NVS_ROTATION_DEFAULT_VERSION_KEY "disp_rot_ver"
 #define DISPLAY_NVS_SPEED_UNIT_KEY "speed_unit"
 #define DISPLAY_NVS_SPEED_SOURCE_KEY "speed_src"
-#define DISPLAY_NVS_SPEED_STYLE_KEY "speed_style"
-#define DISPLAY_NVS_BOOT_ANIMATION_KEY "boot_anim"
+#define INSTRUMENT_THEME_NVS_KEY "inst_theme"
 #define DISPLAY_NVS_LANGUAGE_KEY "lang"
 #define DISPLAY_NVS_BMS_TYPE_KEY "bms_type"
 #define NVS_BLUEBABE_CODE_KEY "bb_code"
@@ -1903,25 +1903,6 @@ static bool runtime_speed_source_matches_policy(uint8_t speed_source)
            speed_source == (uint8_t)ESP_BMS_SPEED_SOURCE_CONTROLLER;
 }
 
-static bool runtime_speed_dashboard_style_matches_policy(int32_t style)
-{
-    return esp_bms_display_service_speed_dashboard_style_available(
-        (esp_bms_speed_dashboard_style_t)style);
-}
-
-static bool runtime_boot_animation_style_matches_policy(int32_t style)
-{
-    if (style == (int32_t)ESP_BMS_BOOT_ANIMATION_CHARGE ||
-        style == (int32_t)ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR) {
-        return true;
-    }
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-    return style == (int32_t)ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
-#else
-    return false;
-#endif
-}
-
 static bool runtime_language_matches_policy(uint8_t language)
 {
     return language <= 1U;
@@ -2916,6 +2897,20 @@ static esp_err_t runtime_nvs_get_optional_string(nvs_handle_t handle,
     return ret == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : ret;
 }
 
+static void runtime_load_instrument_theme(esp_bms_idf_runtime_t *runtime, nvs_handle_t handle)
+{
+    uint8_t package[ESP_BMS_INSTRUMENT_THEME_PACKAGE_SIZE];
+    size_t size = sizeof(package);
+    esp_bms_instrument_theme_t theme = {0};
+    const esp_err_t ret = nvs_get_blob(handle, INSTRUMENT_THEME_NVS_KEY, package, &size);
+    if (ret != ESP_ERR_NVS_NOT_FOUND &&
+        (ret != ESP_OK || !esp_bms_instrument_theme_decode(package, size, &theme))) {
+        ESP_LOGW(TAG, "[theme] invalid saved instrument theme");
+    }
+    runtime->committed_instrument_theme = theme;
+    runtime->snapshot.instrument_theme = theme;
+}
+
 esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runtime, bool *loaded)
 {
     ESP_RETURN_ON_FALSE(runtime, ESP_ERR_INVALID_ARG, TAG, "runtime is required");
@@ -2930,15 +2925,14 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
         return ret;
     }
 
+    runtime_load_instrument_theme(runtime, handle);
+
     uint8_t brightness_percent = 0;
     uint8_t volume_percent = 0;
     uint8_t rotation = 0;
     uint8_t rotation_default_version = 0;
     uint8_t speed_unit = 0;
     uint8_t speed_source = (uint8_t)ESP_BMS_SPEED_SOURCE_GPS;
-    uint8_t speed_dashboard_style =
-        (uint8_t)esp_bms_display_service_default_speed_dashboard_style();
-    uint8_t boot_animation_style = (uint8_t)ESP_BMS_BOOT_ANIMATION_CHARGE;
     uint8_t language = 0;
     uint8_t bms_type = (uint8_t)ESP_BMS_IDF_BMS_TYPE_ANT;
     uint8_t ant_channel = 0U;
@@ -2955,7 +2949,6 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
     bool speed_source_migration_needed = false;
     bool rotation_migration_needed = false;
     bool preset_range_migration_needed = false;
-    bool dashboard_style_migration_needed = false;
 
     ret = nvs_get_u8(handle, DISPLAY_NVS_BRIGHTNESS_KEY, &brightness_percent);
     if (ret == ESP_OK) {
@@ -3042,16 +3035,6 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
         }
     }
     if (ret == ESP_OK) {
-        ret = runtime_nvs_get_optional_u8(handle,
-                                          DISPLAY_NVS_SPEED_STYLE_KEY,
-                                          &speed_dashboard_style);
-    }
-    if (ret == ESP_OK) {
-        ret = runtime_nvs_get_optional_u8(handle,
-                                          DISPLAY_NVS_BOOT_ANIMATION_KEY,
-                                          &boot_animation_style);
-    }
-    if (ret == ESP_OK) {
         ret = runtime_nvs_get_optional_u16(handle, CONTROLLER_NVS_WHEEL_KEY,
                                            &controller_wheel_mm);
     }
@@ -3086,14 +3069,6 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
         return ret;
     }
 
-    if (!runtime_speed_dashboard_style_matches_policy(speed_dashboard_style)) {
-        ESP_LOGW(TAG,
-                 "[display] saved dashboard style %u is unavailable; using the configured default",
-                 speed_dashboard_style);
-        speed_dashboard_style = (uint8_t)esp_bms_display_service_default_speed_dashboard_style();
-        dashboard_style_migration_needed = true;
-    }
-
     if (rotation_default_version < runtime->display_rotation_default_version) {
         rotation = (uint8_t)runtime->display_rotation;
         rotation_migration_needed = true;
@@ -3107,8 +3082,7 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
         !runtime_language_matches_policy(language) ||
         !runtime_bms_type_matches_policy(bms_type) ||
         preset_range_km > ESP_BMS_REMAINING_RANGE_MAX_KM ||
-        controller_connection_enabled > 1U || legacy_controller_page_enabled > 1U ||
-        !runtime_boot_animation_style_matches_policy(boot_animation_style)) {
+        controller_connection_enabled > 1U || legacy_controller_page_enabled > 1U) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -3155,9 +3129,6 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
     runtime->display_rotation = (esp_bms_idf_display_rotation_t)rotation;
     runtime->snapshot.speed_unit = (esp_bms_speed_unit_t)speed_unit;
     runtime->snapshot.speed_source = (esp_bms_speed_source_t)speed_source;
-    runtime->snapshot.speed_dashboard_style =
-        (esp_bms_speed_dashboard_style_t)speed_dashboard_style;
-    runtime->snapshot.boot_animation_style = boot_animation_style;
     runtime->snapshot.preset_range_km = preset_range_km;
     RUNTIME_SET_FLAG(runtime, LANGUAGE_ZH, language != 0U);
     runtime->snapshot.language_zh = language != 0U;
@@ -3181,8 +3152,7 @@ esp_err_t esp_bms_idf_runtime_load_display_settings(esp_bms_idf_runtime_t *runti
     runtime_project_controller_snapshot(runtime);
     runtime_update_snapshot_speed(runtime);
     *loaded = true;
-    if (rotation_migration_needed || speed_source_migration_needed || preset_range_migration_needed ||
-        dashboard_style_migration_needed) {
+    if (rotation_migration_needed || speed_source_migration_needed || preset_range_migration_needed) {
         const esp_err_t migration_ret = esp_bms_idf_runtime_save_display_settings(runtime);
         if (migration_ret != ESP_OK) {
             ESP_LOGW(TAG, "[settings] migration save failed: %s",
@@ -3206,12 +3176,6 @@ esp_err_t esp_bms_idf_runtime_save_display_settings(esp_bms_idf_runtime_t *runti
     ESP_RETURN_ON_FALSE(runtime_speed_source_matches_policy(
                             (uint8_t)runtime->snapshot.speed_source),
                         ESP_ERR_INVALID_STATE, TAG, "invalid speed source");
-    ESP_RETURN_ON_FALSE(runtime_speed_dashboard_style_matches_policy(
-                            runtime->snapshot.speed_dashboard_style),
-                        ESP_ERR_INVALID_STATE, TAG, "invalid speed dashboard style");
-    ESP_RETURN_ON_FALSE(runtime_boot_animation_style_matches_policy(
-                            runtime->snapshot.boot_animation_style),
-                        ESP_ERR_INVALID_STATE, TAG, "invalid boot animation style");
     ESP_RETURN_ON_FALSE(runtime_bms_type_matches_policy(runtime->bms_type),
                         ESP_ERR_INVALID_STATE, TAG, "invalid BMS type");
     ESP_RETURN_ON_FALSE(runtime->bms_ant_channel <= 2U,
@@ -3262,16 +3226,6 @@ esp_err_t esp_bms_idf_runtime_save_display_settings(esp_bms_idf_runtime_t *runti
         ret = nvs_set_u8(handle,
                          DISPLAY_NVS_SPEED_SOURCE_KEY,
                          (uint8_t)runtime->snapshot.speed_source);
-    }
-    if (ret == ESP_OK) {
-        ret = nvs_set_u8(handle,
-                         DISPLAY_NVS_SPEED_STYLE_KEY,
-                         (uint8_t)runtime->snapshot.speed_dashboard_style);
-    }
-    if (ret == ESP_OK) {
-        ret = nvs_set_u8(handle,
-                         DISPLAY_NVS_BOOT_ANIMATION_KEY,
-                         runtime->snapshot.boot_animation_style);
     }
     if (ret == ESP_OK) {
         ret = nvs_set_u8(handle, DISPLAY_NVS_LANGUAGE_KEY, RUNTIME_FLAG(runtime, LANGUAGE_ZH) ? 1U : 0U);
@@ -5641,6 +5595,72 @@ static esp_err_t runtime_http_companion_music(httpd_req_t *req)
     return runtime_http_send_text(req, status == 503 ? "503 Service Unavailable" : "400 Bad Request", "music update failed");
 }
 
+static esp_err_t runtime_http_instrument_theme_handler(httpd_req_t *req,
+                                                       esp_bms_idf_runtime_t *runtime)
+{
+    if (req->method != HTTP_GET && req->method != HTTP_POST) {
+        return runtime_http_send_text(req, "405 Method Not Allowed", "method not allowed");
+    }
+
+    char package[ESP_BMS_INSTRUMENT_THEME_PACKAGE_SIZE + 1U];
+    esp_bms_instrument_theme_t theme = {0};
+    if (req->method == HTTP_POST) {
+        char content_type[sizeof("application/octet-stream")];
+        if (httpd_req_get_hdr_value_len(req, "Origin") != 0U ||
+            httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
+            strcmp(content_type, "application/octet-stream") != 0) {
+            return runtime_http_send_text(req, "415 Unsupported Media Type", "binary native request required");
+        }
+        if ((req->content_len != 0U && req->content_len != ESP_BMS_INSTRUMENT_THEME_PACKAGE_SIZE) ||
+            runtime_http_read_body(req, package, sizeof(package)) != ESP_OK ||
+            (req->content_len != 0U && !esp_bms_instrument_theme_decode(
+                (const uint8_t *)package, req->content_len, &theme))) {
+            return runtime_http_send_text(req, "400 Bad Request", "invalid instrument theme package");
+        }
+    }
+
+    SemaphoreHandle_t lock = runtime->http_pending_lock;
+    if (lock == NULL || xSemaphoreTake(lock, pdMS_TO_TICKS(500U)) != pdTRUE) {
+        return runtime_http_send_text(req, "503 Service Unavailable", "theme storage busy");
+    }
+
+    esp_err_t ret = ESP_OK;
+    if (req->method == HTTP_POST) {
+        nvs_handle_t handle;
+        ret = nvs_open(SETUP_AP_NVS_NAMESPACE, NVS_READWRITE, &handle);
+        if (ret == ESP_OK) {
+            if (req->content_len == 0U) {
+                ret = nvs_erase_key(handle, INSTRUMENT_THEME_NVS_KEY);
+                if (ret == ESP_ERR_NVS_NOT_FOUND) {
+                    ret = ESP_OK;
+                }
+            } else {
+                ret = nvs_set_blob(handle, INSTRUMENT_THEME_NVS_KEY, package, req->content_len);
+            }
+            if (ret == ESP_OK) {
+                ret = nvs_commit(handle);
+            }
+            nvs_close(handle);
+        }
+        // 先写入闪存，再通知主循环切换仪表和下次开机动画。
+        if (ret == ESP_OK) {
+            runtime->committed_instrument_theme = theme;
+            runtime->instrument_theme_dirty = true;
+        }
+    }
+    theme = runtime->committed_instrument_theme;
+    xSemaphoreGive(lock);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "[theme] save failed: %s", esp_err_to_name(ret));
+        return runtime_http_send_text(req, "503 Service Unavailable", "theme could not be saved");
+    }
+
+    char response[sizeof("{\"active\":\"\"}") + ESP_BMS_INSTRUMENT_THEME_ID_SIZE];
+    snprintf(response, sizeof(response), "{\"active\":\"%s\"}", theme.id[0] != '\0' ? theme.id : "default");
+    ESP_RETURN_ON_ERROR(httpd_resp_set_hdr(req, "Cache-Control", "no-store"), TAG, "set theme cache header failed");
+    return runtime_http_send_json(req, response);
+}
+
 esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
 {
     esp_bms_idf_runtime_t *runtime = (esp_bms_idf_runtime_t *)req->user_ctx;
@@ -5659,6 +5679,9 @@ esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
              (unsigned)runtime->setup_ap_clients);
     runtime_log_heap_state("http_api");
 
+    if (runtime_http_uri_is(req->uri, "/api/instrument-theme")) {
+        return runtime_http_instrument_theme_handler(req, runtime);
+    }
     if (runtime_http_uri_is(req->uri, "/api/companion")) {
         if (req->method == HTTP_GET) {
             char json[256];
@@ -7230,6 +7253,14 @@ bool esp_bms_idf_runtime_tick(esp_bms_idf_runtime_t *runtime, uint32_t elapsed_m
         RUNTIME_SET_FLAG(runtime, BMS_SCAN_SNAPSHOT_DIRTY, false);
         changed = true;
     }
+    if (runtime->http_pending_lock && xSemaphoreTake(runtime->http_pending_lock, 0) == pdTRUE) {
+        if (runtime->instrument_theme_dirty) {
+            runtime->snapshot.instrument_theme = runtime->committed_instrument_theme;
+            runtime->instrument_theme_dirty = false;
+            changed = true;
+        }
+        xSemaphoreGive(runtime->http_pending_lock);
+    }
     changed = runtime_apply_pending_http_ap_password(runtime) || changed;
     changed = runtime_apply_pending_http_bms_scan(runtime) || changed;
     changed = runtime_apply_pending_http_bms_bind(runtime) || changed;
@@ -7472,47 +7503,6 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
             (void)esp_bms_idf_runtime_start_controller_ble_if_enabled(runtime);
         }
         runtime_project_controller_snapshot(runtime);
-        return true;
-    case ESP_BMS_LVGL_ACTION_SET_SPEED_DASHBOARD_STYLE:
-        if (!ACTION_EVENT_FLAG(event, NUMERIC_DELTA_VALID) ||
-            !runtime_speed_dashboard_style_matches_policy(event->numeric_delta)) {
-            return false;
-        }
-        {
-            const esp_bms_speed_dashboard_style_t style =
-                (esp_bms_speed_dashboard_style_t)event->numeric_delta;
-            if (runtime->snapshot.speed_dashboard_style == style) {
-                return false;
-            }
-            runtime->snapshot.speed_dashboard_style = style;
-            runtime->controller_page_enabled =
-                style == ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER;
-            if (style != ESP_BMS_SPEED_DASHBOARD_STYLE_S1000RR) {
-                runtime->controller_connection_enabled = true;
-                (void)esp_bms_idf_runtime_start_controller_ble_if_enabled(runtime);
-            }
-        }
-        runtime_project_controller_snapshot(runtime);
-        return true;
-    case ESP_BMS_LVGL_ACTION_SET_BOOT_ANIMATION_STYLE:
-        if (!ACTION_EVENT_FLAG(event, NUMERIC_DELTA_VALID) ||
-            !runtime_boot_animation_style_matches_policy(event->numeric_delta) ||
-            runtime->snapshot.boot_animation_style == (uint8_t)event->numeric_delta) {
-            return false;
-        }
-        runtime->snapshot.boot_animation_style = (uint8_t)event->numeric_delta;
-        switch ((esp_bms_boot_animation_style_t)runtime->snapshot.boot_animation_style) {
-        case ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE:
-            runtime_set_error(runtime, "BOOT HONDA");
-            break;
-        case ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR:
-            runtime_set_error(runtime, "BOOT BMW");
-            break;
-        case ESP_BMS_BOOT_ANIMATION_CHARGE:
-        default:
-            runtime_set_error(runtime, "BOOT CHARGE");
-            break;
-        }
         return true;
     case ESP_BMS_LVGL_ACTION_TOGGLE_SPEED_SOURCE:
         {
@@ -7820,10 +7810,6 @@ const char *esp_bms_idf_runtime_action_name(esp_bms_lvgl_action_t action)
         return "toggle-controller-connection";
     case ESP_BMS_LVGL_ACTION_TOGGLE_CONTROLLER_PAGE:
         return "toggle-controller-page";
-    case ESP_BMS_LVGL_ACTION_SET_SPEED_DASHBOARD_STYLE:
-        return "set-speed-dashboard-style";
-    case ESP_BMS_LVGL_ACTION_SET_BOOT_ANIMATION_STYLE:
-        return "set-boot-animation-style";
     case ESP_BMS_LVGL_ACTION_TOGGLE_SPEED_SOURCE:
         return "toggle-speed-source";
     case ESP_BMS_LVGL_ACTION_SET_SPEED_SOURCE:

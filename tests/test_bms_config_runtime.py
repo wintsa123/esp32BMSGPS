@@ -65,13 +65,11 @@ enum { NVS_READONLY, NVS_READWRITE, ESP_BMS_SPEED_SOURCE_GPS=0,
 #define runtime_rotation_matches_policy(v) ((v)<=3)
 #define runtime_speed_unit_matches_policy(v) ((v)<=1)
 #define runtime_speed_source_matches_policy(v) ((v)<=1)
-#define runtime_speed_dashboard_style_matches_policy(v) ((v)<=2)
-#define runtime_boot_animation_style_matches_policy(v) ((v)<=2)
 #define runtime_bms_type_matches_policy(v) ((v)<=7)
 #define runtime_language_matches_policy(v) ((v)<=1)
 #define runtime_controller_ratio_matches_policy(v) ((v)<=1000)
 #define runtime_controller_tire_matches_policy(a,b,c) ((a)!=0 && (b)!=0 && (c)!=0)
-#define esp_bms_display_service_default_speed_dashboard_style() 0
+#define runtime_load_instrument_theme(runtime, handle) ((void)(runtime), (void)(handle))
 #define esp_fardriver_tire_circumference_mm(a,b,c,d) false
 #define runtime_parse_rotation_config_text(a,b) false
 #define runtime_parse_speed_unit_config_text(a,b) false
