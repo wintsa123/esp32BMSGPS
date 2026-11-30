@@ -29,4 +29,4 @@ git push origin refs/tags/android-v0.4.13
 
 ## IPA
 
-当前公开源码只有 Android 和网页工程。接入 IPA 需提供可归档的 Xcode 工程或仓库、归档 Scheme、Bundle ID、Apple Developer Team，以及分发方式。TestFlight 还需要 App Store Connect 应用记录和有权上传构建的凭据。
+当前公开源码包含 Android 和网页工程。iOS 源码仓可使用 [IPA 自签发布流程](../docs/ios-self-sign.md)，由车友使用自己的 Apple 账号完成签名安装。接入需要可编译的 Xcode 工程和共享 scheme。
