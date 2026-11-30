@@ -19,7 +19,7 @@ const {chromium} = require('/vol1/1000/.tools/battery-browser/node_modules/playw
       await page.goto('http://127.0.0.1:8787/');
       await page.getByRole('button', {name: '功能', exact: true}).click();
       const card = page.locator('.companion-card');
-      await card.getByRole('button', {name: /音乐与歌词/}).click();
+      await card.getByRole('button', {name: /^音乐$/}).click();
       await card.getByRole('button', {name: /骑行导航/}).click();
       assert.deepEqual(await page.evaluate(() => window.companionCalls), [['music', 'zh'], ['navigation', 'zh']]);
       assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

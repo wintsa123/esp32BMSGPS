@@ -43,7 +43,7 @@ internal object CompanionPageChecks {
                         check((root.background as? ColorDrawable)?.color == color) { "$title background did not match dashboard" }
                         val labels = views(root).filterIsInstance<TextView>().toList()
                         check(labels.any { it.isAccessibilityHeading && it.text.toString() == title }) { "$title heading missing" }
-                        check(labels.any { it.text.toString() == action }) { "$title action missing" }
+                        check(labels.any { it.text.toString() == action || it.contentDescription?.toString() == action }) { "$title action missing" }
                         check(labels.none { it.text.toString() == absent }) { "$title contains controls from another page" }
                         if (title == "同步与地图设置") {
                             check(labels.none { it is EditText }) { "Settings should not request provider credentials" }
@@ -59,9 +59,8 @@ internal object CompanionPageChecks {
                 test.waitForIdleSync()
             }
             val light = JSONObject.quote("""{"bg-page":"#E9F4E2"}""")
-            checkPage("BmsNative.openCompanionThemed('music','en',false,$light)", "Music & lyrics",
-                "When music starts, the connected display shows the song and lyrics automatically.",
-                0xffe9f4e2.toInt(), "Show music on display")
+            checkPage("BmsNative.openCompanionThemed('music','en',false,$light)", "Music",
+                "Previous track", 0xffe9f4e2.toInt(), "Import LRC for this song")
             val dark = JSONObject.quote("""{"bg-page":"#122311"}""")
             checkPage("BmsNative.openCompanionThemed('navigation','zh',true,$dark)", "实时导航",
                 "开始导航", 0xff122311.toInt(), "在设备显示音乐")

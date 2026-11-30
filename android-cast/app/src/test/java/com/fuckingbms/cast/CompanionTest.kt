@@ -24,13 +24,10 @@ class CompanionTest {
         for (url in listOf("https://webapi.amap.com/loader.js", "https://restapi.amap.com/v4/direction/bicycling", "https://fuckbms.com/_AMapService/config", "https://fuckbms.com/_AMapService/v3/geocode/geo?output=json")) assertTrue(CompanionRiding.trustedResource(url))
         for (url in listOf("http://webapi.amap.com/maps", "https://webapi.amap.com.evil.test/x", "https://evilamap.com/x", "https://evil.test/?host=amap.com", "file:///etc/passwd", "https://user@webapi.amap.com/maps", "https://webapi.amap.com:8080/maps", "https://fuckbms.com/", "https://sub.fuckbms.com/_AMapService/config", "https://fuckbms.com/_AMapService/../config", "https://fuckbms.com/_AMapService/%63onfig")) assertFalse(CompanionRiding.trustedResource(url))
     }
-    @Test fun lyricsUsesFractionOffsetAndLastLine() {
-        val lines=Lyrics.parse("[offset:-100]\n[00:00.1]第一句\n[00:01.23][00:02.000]重复\n[00:80]非法")
-        assertEquals(listOf(0L,1130L,1900L),lines.map { it.timeMs })
-        assertEquals("第一句",Lyrics.current(lines,1000))
-        assertEquals("重复",Lyrics.current(lines,2000))
-        assertTrue(Lyrics.parse("普通通知不应当冒充时间轴").isEmpty())
-        assertEquals("",Lyrics.current(listOf(Lyrics.Line(2000,"稍后")),0))
+    @Test fun permissionGuideRespectsExistingDisabledSettingAndSkip() {
+        assertFalse(CompanionPermissionGuide.alreadyHandled(shown = false, enabled = true))
+        assertTrue(CompanionPermissionGuide.alreadyHandled(shown = true, enabled = true))
+        assertTrue(CompanionPermissionGuide.alreadyHandled(shown = false, enabled = false))
     }
     @Test fun coordinateRoundTripAndOutsideChina() {
         val p=NavPoint(31.2304,121.4737)

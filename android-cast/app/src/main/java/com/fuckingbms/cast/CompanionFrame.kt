@@ -1,14 +1,8 @@
 package com.fuckingbms.cast
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.TextUtils
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
@@ -108,63 +102,6 @@ internal object CompanionFrame {
         }
         post("commit")
         return encoded.size
-    }
-
-    fun music(width: Int, height: Int, music: CompanionMusic.State, overBle: Boolean = false): Bitmap {
-        // 面板会缩放到音乐区。蓝牙发送较小的图，文字仍按面板尺寸布局。
-        val rasterWidth = if (overBle) (width * 3 / 8 * 2).coerceAtLeast(2) else width
-        val rasterHeight = if (overBle) (height * 3 / 4).coerceAtLeast(1) else height
-        val bitmap = Bitmap.createBitmap(rasterWidth, rasterHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(palette[0])
-        canvas.scale(rasterWidth.toFloat() / width, rasterHeight.toFloat() / height)
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        val contentWidth = (width * .875f).toInt().coerceAtLeast(1)
-        fun text(value: String, from: Float, to: Float, size: Float, color: Int, maxLines: Int = 1) {
-            if (value.isBlank()) return
-            val top = height * from
-            val available = height * (to - from)
-            if (available < 1f) return
-            paint.color = color
-            paint.textSize = size.coerceAtMost(available * .8f)
-            val supported = withMissingGlyphFallback(value, paint)
-            fun layout(lines: Int) = StaticLayout.Builder.obtain(supported, 0, supported.length, paint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setIncludePad(true)
-                .setUseLineSpacingFromFallbacks(true)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .setMaxLines(lines)
-                .build()
-            var layout = layout(maxLines)
-            if (layout.height > available && layout.lineCount > 1) layout = layout(1)
-            if (layout.height > available) {
-                paint.textSize *= available / layout.height
-                layout = layout(1)
-            }
-            canvas.save()
-            canvas.clipRect(0f, top, width.toFloat(), top + available)
-            canvas.translate((width - contentWidth) / 2f, top + (available - layout.height) / 2f)
-            layout.draw(canvas)
-            canvas.restore()
-        }
-        text("MUSIC", .02f, .16f, 15f, palette[8])
-        text(music.title.ifBlank { "等待手机播放" }, .17f, .36f, if (width >= 400) 26f else 23f, palette[7])
-        text(music.artist, .37f, .51f, 16f, palette[5])
-        paint.color = palette[2]
-        canvas.drawRoundRect(width * .09f, height * .54f, width * .91f, height * .54f + 2, 1f, 1f, paint)
-        text(music.line.ifBlank { if (music.title.isBlank()) "打开播放器，音乐会自动同步" else "纯粹聆听" },
-            .57f, .87f, 19f, palette[8], maxLines = 2)
-        val playbackText = when (music.playback) {
-            CompanionMusic.Playback.PLAYING -> "正在播放"
-            CompanionMusic.Playback.PAUSED -> "已暂停"
-            CompanionMusic.Playback.BUFFERING -> "缓冲中"
-            CompanionMusic.Playback.STOPPED -> "已停止"
-            CompanionMusic.Playback.UNKNOWN -> "播放状态未知"
-        }
-        text(playbackText, .88f, .99f, 12f, palette[4])
-        return bitmap
     }
 
     fun withMissingGlyphFallback(value: String, paint: TextPaint): String = buildString(value.length) {

@@ -36,10 +36,9 @@ class CompanionService : Service(), LocationListener {
     private var httpChunkBytes = CompanionFrame.DEFAULT_CHUNK_BYTES
     private var panelSkips = 0L
     private var musicRows = false
-    private data class SentMusicRows(val id: Int, val track: CompanionMusic.State, val playback: Int, val lyric: String = "")
+    private data class SentMusicRows(val id: Int, val track: CompanionMusic.State, val playback: Int)
     private var sentMusicRows: SentMusicRows? = null
     private var musicCleared = false
-    private val automaticMusic = CompanionAutoMusic()
     private var lastPing = 0L; private var lastReconnect = 0L
     private var lastInfo = 0L; private var displaySlot = -1; private var displayBootId = 0L
     private var lastFrame = 0L; private var lastRouteRequest = 0L
@@ -90,7 +89,7 @@ class CompanionService : Service(), LocationListener {
         val stop = PendingIntent.getService(this,1,Intent(this,CompanionService::class.java).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(this,"companion").setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(if (navigating) "本地导航进行中" else "音乐同步已开启")
-            .setContentText(if (navigating) destinationName else "自动同步歌名、歌手与可用歌词")
+            .setContentText(if (navigating) destinationName else "同步歌名、歌手与播放状态")
             .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"停止",stop).build()).build()
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         if (navigating) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
@@ -129,7 +128,7 @@ class CompanionService : Service(), LocationListener {
                 progress=progress?.copy(reliable=false,offRoute=false)
                 navigationStatus="GPS 信号中断，等待可靠定位"
             }
-            val media = CompanionMusic.refresh(this@CompanionService).copy(positionMs = 0)
+            CompanionMusic.refresh(this@CompanionService)
             val host = rememberedWifiHost(this@CompanionService)
             if ((ble.connected || host != null || (previewVisible && navigator != null)) && sending.compareAndSet(false,true)) {
                 val epoch = generation.get()
@@ -138,14 +137,13 @@ class CompanionService : Service(), LocationListener {
                     try { attemptedMusic = syncDisplay(host, now, epoch) }
                     finally {
                         sending.set(false)
-                        if (running && attemptedMusic != null && CompanionMusic.state.copy(positionMs = 0) != attemptedMusic) {
+                        if (running && attemptedMusic != null && CompanionMusic.state != attemptedMusic) {
                             handler.post { wakeSync() }
                         }
                     }
                 }
             }
-            // 平稳播放时仍要用播放进度推进带时间轴的歌词。
-            handler.postDelayed(this, if (media.playback == CompanionMusic.Playback.PLAYING) 200L else 600L)
+            handler.postDelayed(this, 600L)
         }
     }
 
@@ -154,8 +152,6 @@ class CompanionService : Service(), LocationListener {
             CastService.STATE_CONNECTING, CastService.STATE_RETRYING, CastService.STATE_STREAMING -> true
             else -> false
         }
-        val media = CompanionMusic.state.copy(positionMs = 0)
-        automaticMusic.observe(media)
         val casting = isCasting()
         if (casting) lastInfo = 0
         val skipsAtStart = panelSkips
@@ -176,7 +172,6 @@ class CompanionService : Service(), LocationListener {
                     verifiedTransport = null
                     phoneVolumeLink = null
                     phoneVolume.reset()
-                    automaticMusic.reset()
                     sentMusicRows = null; musicCleared = false
                     lastInfo = 0; lastPing = 0; lastFrame = 0
                 }
@@ -194,7 +189,6 @@ class CompanionService : Service(), LocationListener {
             ble -> !ble.connected || refreshDevice.get()
             else -> rememberedWifiHost(this@CompanionService) != host
         }
-        fun musicCanTakePage() = musicRows && !cancelled() && requestedPage < 0 && navigator == null && !routing && !waitingForRouteFix
         var attemptedMusic: CompanionMusic.State? = null
         try {
             if (transport != null && !cancelled() && clearNavigation.compareAndSet(true,false)) {
@@ -207,19 +201,10 @@ class CompanionService : Service(), LocationListener {
                 if (requestedPage == page) requestedPage = -1
                 pollDevice(transport)
             }
-            if (transport != null && musicCanTakePage() && automaticMusic.shouldSelect(media, displaySlot)) {
-                // 用最新页面状态确认，避免依据上次轮询抢占用户刚切换的导航页。
-                if (lastInfo < now) pollDevice(transport)
-                if (musicCanTakePage() && automaticMusic.shouldSelect(CompanionMusic.state, displaySlot)) {
-                    transport.request("POST","/api/companion",JSONObject().put("op","select").put("slot",0))
-                    automaticMusic.selected()
-                    pollDevice(transport)
-                }
-            }
             fun pollDuringFrame() {
                 if (transport != null && SystemClock.elapsedRealtime()-lastInfo >= 1200) pollDevice(transport)
             }
-            val music = CompanionMusic.state.copy(positionMs=0)
+            val music = CompanionMusic.state
             val chunkBytes = if (transport === ble) CompanionFrame.DEFAULT_CHUNK_BYTES else httpChunkBytes
             if (transport != null && musicRows && displaySlot == 0 && panelSkips == skipsAtStart && !cancelled()) {
                 attemptedMusic = music
@@ -301,13 +286,7 @@ class CompanionService : Service(), LocationListener {
         val playback = rows.playbackCode(latest.playback)
         if (playback != sent.playback) {
             send(rows.playback(sent.id, playback))
-            sent = sent.copy(playback = playback)
-            sentMusicRows = sent
-        }
-        val lyric = latest.line.takeUnless(String::isBlank).orEmpty()
-        if (lyric != sent.lyric) {
-            rows.writeRow(sent.id, CompanionMusicRows.Field.LYRIC, frameWidth, frameHeight, lyric, send)
-            sentMusicRows = sent.copy(lyric = lyric)
+            sentMusicRows = sent.copy(playback = playback)
         }
     }
 
@@ -364,7 +343,6 @@ class CompanionService : Service(), LocationListener {
         reportPhoneVolume(transport, force = volumeAction)
         val slot=info.optInt("page",-1)
         val frameHeight=info.getInt("music_height").coerceIn(1,h)
-        if (bootId != displayBootId) automaticMusic.reset()
         val rows = info.optBoolean("music_rows")
         if (slot != displaySlot || w != width || h != height || frameHeight != musicHeight ||
             bootId != displayBootId || rows != musicRows) {

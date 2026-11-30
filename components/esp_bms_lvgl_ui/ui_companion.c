@@ -26,13 +26,17 @@ typedef enum {
 } music_operation_t;
 
 typedef enum {
-    MUSIC_TITLE, MUSIC_ARTIST, MUSIC_LYRIC, MUSIC_ROW_COUNT,
+    MUSIC_TITLE, MUSIC_ARTIST, MUSIC_ROW_COUNT,
 } music_field_t;
+
+enum {
+    MUSIC_RETIRED_LYRIC_FIELD = 2,
+    MUSIC_PLAYBACK_PLAYING = 2,
+};
 
 typedef struct {
     uint8_t *data;
     esp_bms_companion_decoder_t decoder;
-    uint32_t seen;
     uint16_t width, height;
     bool complete;
 } music_row_transfer_t;
@@ -302,15 +306,13 @@ static void music_rows_expire(uint32_t now)
         for (size_t i = 0; i < MUSIC_ROW_COUNT; ++i) music_rows_drop_pending(&music_rows.rows[i].pending);
         music_rows.staging = false;
     }
-    music_row_transfer_t *lyric = &music_rows.rows[MUSIC_LYRIC].pending;
-    if (lyric->data && now - lyric->seen >= COMPANION_TRANSFER_TIMEOUT_MS) music_rows_drop_pending(lyric);
     if (!music_rows.staging && !music_rows.shown_track) music_rows_clear();
 }
 
 static void music_rows_band(uint8_t field, int32_t *top, int32_t *height)
 {
-    static const uint8_t y_start[] = { 17, 36, 62 };
-    static const uint8_t y_end[] = { 36, 55, 96 };
+    static const uint8_t y_start[] = { 17, 36 };
+    static const uint8_t y_end[] = { 36, 55 };
     *top = music_rows.height * y_start[field] / 100;
     *height = (music_rows.height * y_end[field] + 99) / 100 - *top;
 }
@@ -384,9 +386,7 @@ static void music_rows_refresh(void)
     if (!music_rows_render(MUSIC_TITLE) || !music_rows_render(MUSIC_ARTIST)) {
         /* 标题和歌手必须在同一次刷新中显示。 */
         lv_obj_delete(music_rows.view);
-        return;
     }
-    (void)music_rows_render(MUSIC_LYRIC);
 }
 
 static void music_rows_publish(music_row_t *row)
@@ -418,10 +418,10 @@ static bool music_rows_decode(music_row_transfer_t *pending, uint32_t offset,
 }
 
 static esp_err_t music_rows_receive(uint8_t field, uint16_t width, uint16_t height,
-                                    uint32_t offset, const uint8_t *data, size_t length, uint32_t now)
+                                    uint32_t offset, const uint8_t *data, size_t length)
 {
-    if (field >= MUSIC_ROW_COUNT || (!data && length)) return ESP_ERR_INVALID_ARG;
-    if (field == MUSIC_LYRIC ? music_rows.staging : !music_rows.staging) return ESP_ERR_INVALID_STATE;
+    if (!data && length) return ESP_ERR_INVALID_ARG;
+    if (!music_rows.staging) return ESP_ERR_INVALID_STATE;
     music_row_t *row = &music_rows.rows[field];
     music_row_transfer_t *pending = &row->pending;
     if (!offset) {
@@ -462,8 +462,6 @@ static esp_err_t music_rows_receive(uint8_t field, uint16_t width, uint16_t heig
             return ESP_ERR_INVALID_ARG;
         }
     }
-    pending->seen = now;
-    if (field == MUSIC_LYRIC && pending->complete) music_rows_publish(row);
     return ESP_OK;
 }
 
@@ -507,7 +505,14 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
 {
     if (!track || operation > MUSIC_PLAYBACK ||
         (operation != MUSIC_ROW && (width || height || offset || length)) ||
-        (operation == MUSIC_COMMIT ? field != 0 : field >= MUSIC_ROW_COUNT)) return ESP_ERR_INVALID_ARG;
+        (operation == MUSIC_COMMIT && field != 0)) return ESP_ERR_INVALID_ARG;
+    if (operation == MUSIC_ROW) {
+        /* 旧歌词包直接忽略，避免影响旧版 App 的同步会话。 */
+        if (field == MUSIC_RETIRED_LYRIC_FIELD) return ESP_OK;
+        if (field >= MUSIC_ROW_COUNT) return ESP_ERR_INVALID_ARG;
+    } else if (field > MUSIC_PLAYBACK_PLAYING) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!companion_timer) companion_timer = lv_timer_create(companion_refresh, 250, NULL);
     if (!companion_timer) return ESP_ERR_NO_MEM;
     const uint32_t now = lv_tick_get();
@@ -517,7 +522,7 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
     switch (operation) {
     case MUSIC_START:
         if (s_ui.width < 2 || s_ui.height <= 120) return ESP_ERR_INVALID_STATE;
-        /* 在 LVGL 锁内同时替换标题和歌手，清除上一首歌词。 */
+        /* Stage the next title and artist together under the LVGL lock. */
         companion_clear(&navigation);
         for (size_t i = 0; i < MUSIC_ROW_COUNT; ++i) music_rows_drop_pending(&music_rows.rows[i].pending);
         music_rows.track = track;
@@ -528,7 +533,7 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
         break;
     case MUSIC_ROW: {
         if (!music_rows.staging && music_rows.shown_track != track) return ESP_ERR_INVALID_STATE;
-        const esp_err_t result = music_rows_receive(field, width, height, offset, data, length, now);
+        const esp_err_t result = music_rows_receive(field, width, height, offset, data, length);
         if (result != ESP_OK) return result;
         break;
     }
@@ -556,7 +561,7 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
     if (music_rows.shown_track) music_rows.seen = now;
     last_contact = now;
     contact_seen = true;
-    if (operation != MUSIC_ROW || (field == MUSIC_LYRIC && !music_rows.rows[MUSIC_LYRIC].pending.data)) {
+    if (operation != MUSIC_ROW) {
         companion_refresh(NULL);
     }
     return ESP_OK;

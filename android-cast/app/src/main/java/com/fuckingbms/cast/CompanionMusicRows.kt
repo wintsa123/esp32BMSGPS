@@ -26,7 +26,7 @@ internal object CompanionMusicRows {
     private val tracks = AtomicInteger(Random.nextInt())
 
     enum class Field(val wire: Int, private val from: Int, private val to: Int) {
-        TITLE(0, 17, 36), ARTIST(1, 36, 55), LYRIC(2, 62, 96);
+        TITLE(0, 17, 36), ARTIST(1, 36, 55);
 
         fun height(musicHeight: Int): Int = (musicHeight * to + 99) / 100 - musicHeight * from / 100
     }
@@ -94,16 +94,14 @@ internal object CompanionMusicRows {
             val size = when (field) {
                 Field.TITLE -> if (panelWidth >= 400) 26f else 23f
                 Field.ARTIST -> 16f
-                Field.LYRIC -> 19f
             }
             textSize = size.coerceAtMost(bandHeight * .8f)
             color = CompanionFrame.palette[when (field) {
                 Field.TITLE -> 7
                 Field.ARTIST -> 5
-                Field.LYRIC -> 8
             }]
         }
-        val content = if (field == Field.LYRIC) text else text.replace('\n', ' ').replace('\r', ' ')
+        val content = text.replace('\n', ' ').replace('\r', ' ')
         val supported = CompanionFrame.withMissingGlyphFallback(content, paint)
         val desiredWidth = if (field == Field.TITLE) Layout.getDesiredWidth(supported, paint) else 0f
         val maxWidth = minOf(MAX_TITLE_WIDTH, MAX_TITLE_PIXELS / bandHeight) and -2
@@ -115,18 +113,17 @@ internal object CompanionMusicRows {
             (ceil(fitted).toInt() + 7) and -2
         } else viewport
         val padding = if (scrolling) 2 else 0
-        fun layout(lines: Int) = StaticLayout.Builder.obtain(supported, 0, supported.length, paint, rowWidth - padding * 2)
+        fun layout() = StaticLayout.Builder.obtain(supported, 0, supported.length, paint, rowWidth - padding * 2)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(true)
             .setUseLineSpacingFromFallbacks(true)
             .setEllipsize(if (scrolling) null else TextUtils.TruncateAt.END)
-            .setMaxLines(lines)
+            .setMaxLines(1)
             .build()
-        var layout = layout(if (field == Field.LYRIC) 2 else 1)
-        if (layout.height > bandHeight && layout.lineCount > 1) layout = layout(1)
+        var layout = layout()
         if (layout.height > bandHeight) {
             paint.textSize *= bandHeight.toFloat() / layout.height
-            layout = layout(1)
+            layout = layout()
         }
         return Bitmap.createBitmap(rowWidth, bandHeight, Bitmap.Config.ARGB_8888).also { bitmap ->
             Canvas(bitmap).apply {

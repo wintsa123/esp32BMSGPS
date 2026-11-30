@@ -1,16 +1,16 @@
-# 音乐、歌词与本地导航
+# 音乐与本地导航
 
-2026-11-17。本次实现参考 MotoNav 的手机绘制、设备显示思路和暗色青色界面，按本项目 320×480 / 480×320 矩形屏重新布局。源码参考快照：`CharlesXu/MotoNav@3b93facfd244b0477950189b6e26aa913b2ded78`。原项目显示歌名和歌手；这里另外增加可用歌词同步与 LRC 导入。
+2026-11-17。本次实现参考 MotoNav 的手机绘制、设备显示思路和暗色青色界面，按本项目 320×480 / 480×320 矩形屏重新布局。源码参考快照：`CharlesXu/MotoNav@3b93facfd244b0477950189b6e26aa913b2ded78`。
 
 ## 使用
 
 1. 安装仓库根目录的 `两轮智控.apk`，连接设备蓝牙。固件也必须更新到包含本次 `/api/companion` 协议的版本。
-2. App 的“功能”页进入“音乐与歌词”或“实时导航”；“设置 → 同步与地图设置”管理后台同步、播放器信息权限与地图凭证。
-3. 在系统页面授予播放器信息读取权限，打开音乐播放器。歌名、歌手随媒体会话同步；点击“在设备显示音乐”切换设备页面。现有 BLE HID 媒体控制保持优先，未建立 HID 时可由 App 接收屏幕按钮动作。
+2. App 的“功能”页进入“音乐”或“实时导航”；“设置 → 同步与地图设置”管理后台同步、播放器信息权限与地图凭证。
+3. 在系统页面授予播放器信息读取权限，打开音乐播放器。歌名、歌手随媒体会话同步；需要显示时，在 App 或仪表上手动进入音乐页。播放不会自动切走仪表当前页。现有 BLE HID 媒体控制保持优先，未建立 HID 时可由 App 接收屏幕按钮动作。
 4. 高德使用 **Web 端 JS API Key + 安全密钥**；本机构建已配置用户提供的默认值，设置中可以覆盖。天地图也可使用 APK 的构建默认值。导航输入完整地址，或输入高德 GCJ-02 的 `经度,纬度`，授予精确定位后开始。当前统一使用普通骑行规划。
 5. 后台同步使用常驻通知。按 Home 后服务继续运行；系统强行停止、撤销权限或厂商省电限制后需重新打开 App。通知“停止”可关闭同步。
 
-Android 没有统一的“当前歌词”标准字段。实现读取播放器明确共享的歌词字段或歌词通知字段；播放器不提供时只显示歌名、歌手，不报错。可为当前歌曲导入 UTF-8 LRC，按歌名、歌手匹配；导入内容只在当前 App 进程保留。未收到手机数据时设备显示安静的占位界面，失联约 45 秒后回收旧画面。
+手机开始播放时，仪表保留当前页面。手动切到音乐页后，同步歌名、歌手和播放状态。未收到手机数据时设备显示占位界面，失联约 45 秒后回收旧画面。
 
 天地图构建默认值读取 `android-cast/local.properties` 的 `companion.tiandituKey`，该文件已忽略，不提交真实 Key。2026-11-17 本机构建已按用户要求使用 YunPu 的 `TIANDITU_TK`，一次模拟安卓原生请求返回 HTTP 200、256×256 PNG；这不是实际手机网络验证。手动设置优先，保存空值可停用瓦片。Key 会随 APK 分发并可被提取，与 YunPu 共用同一凭证的额度。
 
@@ -22,7 +22,7 @@ Android 没有统一的“当前歌词”标准字段。实现读取播放器明
 
 ## 字体、数据流与内存
 
-手机通过 `MediaSessionManager` 读取媒体元数据和播放进度，使用 Android 字体在 Canvas 绘制中文，再将画面量化为 16 色并编码为 RLE。单片机仅解码成 LVGL I4 图像，不需要完整中文字库。屏幕媒体按钮仍使用项目原有的极小中文子集字体。
+手机通过 `MediaSessionManager` 读取歌名、歌手和播放状态，使用 Android 字体在 Canvas 绘制中文，再将画面量化为 16 色并编码为 RLE。单片机仅解码成 LVGL I4 图像，不需要完整中文字库。屏幕媒体按钮仍使用项目原有的极小中文子集字体。
 
 复用原有加密 BLE GATT 请求通道和共享会话；前台 Activity、后台服务共用连接。只发送设备当前音乐/导航页的画面。导航帧不会重叠排队；音乐只有文字或播放状态变化时发送。帧传输期间也轮询页码和按钮，切页后取消过时画面。
 
@@ -58,7 +58,7 @@ GET /api/companion
   music_height, encoding="rle4", chunk_bytes=128
 
 POST /api/companion
-  {op:"select", slot:0|1}
+  {op:"select", slot:1}
   {op:"begin", slot, frame, width, height}
   {op:"chunk", slot, frame, offset, data:"十六进制"}
   {op:"commit", slot, frame}
@@ -66,16 +66,16 @@ POST /api/companion
   {op:"ack", slot:0, frame:action_id}
 ```
 
-`slot=0` 音乐图像占屏幕顶部，底部保留原生媒体按钮；`slot=1` 导航全屏。RLE 字节低 4 位为调色板索引；高 4 位 0～14 表示连续 1～15 个像素，高 4 位 15 后跟小端 uint16 长度，表示连续 16～65535 个像素。分块可在长游程中间截断；解码器验证偏移、长度、总像素数后才提交。
+`slot=0` 音乐图像占屏幕顶部，底部保留原生媒体按钮；`slot=1` 导航全屏。音乐页只显示歌名、歌手和播放状态。RLE 字节低 4 位为调色板索引；高 4 位 0～14 表示连续 1～15 个像素，高 4 位 15 后跟小端 uint16 长度，表示连续 16～65535 个像素。分块可在长游程中间截断；解码器验证偏移、长度、总像素数后才提交。
 
 按钮队列最多 8 条、10 秒失效；动作 1～5 分别是上一曲、播放暂停、下一曲、音量减、音量加。App 按 `boot_id:action_id` 去重后确认，避免重试导致重复切歌。
 
-## 验证记录
+## 初版验证记录
 
-- Android debug APK 构建成功；46 项 JVM 单元测试通过，其中 8 项覆盖歌词时间轴、坐标、路线跟随、JSAPI 桥接路线契约、可信资源地址、投影和编码。
+- 初版 Android debug APK 构建成功；46 项 JVM 单元测试通过，覆盖坐标、路线跟随、JSAPI 桥接路线契约、可信资源地址、投影和编码。
 - `node tests/companion_riding_check.cjs` 通过：模拟官方插件验证骑行分段、地址解析、缓存目标、坐标边界、取消、过期回调、错误凭证脱敏与加载失败重试。
 - Android 35 的真实 JSAPI 联调通过：对“北京南站”进行地址解析后得到 137 个路线点、11 个分段，读取 256×256 天地图瓦片并生成实际导航帧；取消回调只触发一次。数据见 `evidence/riding-validation.json`，日志见 `evidence/android-riding-instrumentation.log`，画面见根目录 `preview/companion-navigation-jsapi-riding.png`。复跑此在线检查会使用服务额度：`adb shell am instrument -w -r -e check riding com.fuckingbms.cast.test/com.fuckingbms.cast.CompanionInstrumentedChecks`。
-- Android 35 模拟器中创建真实 `MediaSession`，验证中文歌名/歌手、带时间戳歌词、四种帧尺寸以及按 Home 后前台服务继续运行。日志见 `evidence/android-instrumentation.log`。
+- 初版 Android 35 模拟器验证了真实 `MediaSession`、中文歌名/歌手、四种帧尺寸以及按 Home 后前台服务继续运行。日志见 `evidence/android-instrumentation.log`。
 - 将 Android 实际编码产物输入 LVGL 模拟器，320×480 / 480×320 的音乐和导航显示通过。图像在仓库根目录 `preview/companion-*.png`，导航演示没有在线瓦片。
 - C 解码器测试使用 ASan / UBSan；现有 UI/GPS/遥控协议 9 项 Python 检查通过；Web typecheck/build 与入口桥接、320/390 像素布局、普通浏览器提示检查通过。
 - ESP-IDF 6.0.2，`esp32s3-n16r8-st7796-ft6336` profile 编译通过，产物在 `build-companion-clean/`。为避免修复工作污染现有依赖目录，在 `/vol1/1000/tmp/companion-idf-source` 建立隔离工程，指向仓库组件并使用组件管理器验证依赖；锁文件保存在 `evidence/firmware-dependencies.lock`。

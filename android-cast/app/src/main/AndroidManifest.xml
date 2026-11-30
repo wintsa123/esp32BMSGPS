@@ -42,7 +42,7 @@
         <activity android:name=".CompanionActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".CompanionService" android:exported="false" android:foregroundServiceType="connectedDevice|location" />
         <service android:name=".CompanionNotificationListener" android:exported="false"
-            android:label="音乐与歌词同步" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            android:label="音乐同步" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
         </service>
         <service android:name=".CastService" android:exported="false"

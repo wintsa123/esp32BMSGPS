@@ -38,7 +38,7 @@ internal object CompanionPermissionGuide {
 
         fun text(zh: String, en: String) = if (language == "en") en else zh
         val message = buildList {
-            if (mediaMissing) add(text("允许通知访问，才能读取播放器分享的歌名、播放状态和可用歌词。", "Allow notification access to read the title, playback status, and available lyrics shared by your player."))
+            if (mediaMissing) add(text("允许通知访问，才能读取播放器分享的歌名、歌手和播放状态。", "Allow notification access to read the title, artist, and playback status shared by your player."))
             if (runtimeMissing) add(text("蓝牙用于连接仪表。通知权限用于显示后台同步状态。", "Bluetooth connects the display. Notification permission shows background sync status."))
             add(text("也可以稍后在音乐页或同步设置授权。", "You can also grant access later from Music or Sync settings."))
         }.joinToString("\n\n")

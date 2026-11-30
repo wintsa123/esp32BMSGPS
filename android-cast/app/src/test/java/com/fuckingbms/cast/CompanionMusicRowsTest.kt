@@ -27,16 +27,16 @@ class CompanionMusicRowsTest {
     @Test fun rowsPreserveEncodedBytesAndTheirOffsetsAcrossPackets() {
         val input = ByteArray(1012) { it.toByte() }
         val packets = mutableListOf<ByteArray>()
-        rows.writeEncodedRow(42, CompanionMusicRows.Field.LYRIC, 420, 68, input) { packets.add(it) }
+        rows.writeEncodedRow(42, CompanionMusicRows.Field.TITLE, 420, 38, input) { packets.add(it) }
         assertEquals(listOf(508, 508, 38), packets.map { it.size })
         var offset = 0
         for (packet in packets) {
             val bytes = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
             assertEquals(1, bytes.get().toInt())
-            assertEquals(2, bytes.get().toInt())
+            assertEquals(0, bytes.get().toInt())
             assertEquals(42, bytes.int)
             assertEquals(420, bytes.short.toInt())
-            assertEquals(68, bytes.short.toInt())
+            assertEquals(38, bytes.short.toInt())
             assertEquals(offset, bytes.int)
             val payload = ByteArray(bytes.remaining()).also { bytes.get(it) }
             assertArrayEquals(input.copyOfRange(offset, offset + payload.size), payload)
@@ -54,17 +54,15 @@ class CompanionMusicRowsTest {
     @Test fun bandHeightsRoundOutAndViewportRoundsDownToAnEvenWidth() {
         assertEquals(38, CompanionMusicRows.Field.TITLE.height(200))
         assertEquals(38, CompanionMusicRows.Field.ARTIST.height(200))
-        assertEquals(68, CompanionMusicRows.Field.LYRIC.height(200))
         assertEquals(39, CompanionMusicRows.Field.TITLE.height(201))
         assertEquals(39, CompanionMusicRows.Field.ARTIST.height(201))
-        assertEquals(69, CompanionMusicRows.Field.LYRIC.height(201))
         assertEquals(420, rows.viewportWidth(480))
         assertEquals(280, rows.viewportWidth(322))
     }
 
-    @Test fun lyricsAndPlaybackDoNotReplaceTrackIdentity() {
+    @Test fun playbackDoesNotReplaceTrackIdentity() {
         val track = CompanionMusic.State(title = "Track", artist = "Artist", packageName = "one", mediaId = "id")
-        assertTrue(rows.sameTrack(track, track.copy(line = "new lyric", playback = CompanionMusic.Playback.PLAYING)))
+        assertTrue(rows.sameTrack(track, track.copy(playback = CompanionMusic.Playback.PLAYING)))
         assertFalse(rows.sameTrack(track, track.copy(packageName = "two")))
         assertFalse(rows.sameTrack(track, track.copy(mediaId = "different")))
         val ids = List(256) { rows.nextTrack() }

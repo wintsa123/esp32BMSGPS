@@ -32,7 +32,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 
 /** 每次从主页打开一个功能，音乐、导航和同步设置各有自己的页面。 */
 class CompanionActivity : Activity() {
@@ -45,7 +44,6 @@ class CompanionActivity : Activity() {
     private var english = false
     private var musicTitle: TextView? = null
     private var musicArtist: TextView? = null
-    private var musicLyric: TextView? = null
     private var mediaAccess: Button? = null
     private var playbackButton: Button? = null
     private var navigation: TextView? = null
@@ -68,7 +66,7 @@ class CompanionActivity : Activity() {
         val title = when (page) {
             "navigation" -> t("实时导航", "Navigation")
             "settings" -> t("同步与地图设置", "Sync & map settings")
-            else -> t("音乐与歌词", "Music & lyrics")
+            else -> t("音乐", "Music")
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -217,10 +215,6 @@ class CompanionActivity : Activity() {
         card().apply {
             musicTitle = label(t("等待手机播放", "Waiting for playback"), 26).also(::addView)
             musicArtist = label("", 15, theme.muted).also(::addView)
-            musicLyric = label("", 18, theme.primary).apply {
-                setPadding(0, dp(16), 0, dp(16))
-                minHeight = dp(78)
-            }.also(::addView)
             mediaAccess = button(t("开启通知访问", "Allow notification access")) {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }.also { addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
@@ -237,18 +231,6 @@ class CompanionActivity : Activity() {
             controls.addView(play, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6); marginEnd = dp(6) })
             controls.addView(next, LinearLayout.LayoutParams(0, -2, 1f))
             addView(controls)
-            paragraph(t("播放音乐时，已连接的设备会自动显示歌曲与歌词。", "When music starts, the connected display shows the song and lyrics automatically."))
-        }
-        card().apply {
-            addView(label(t("歌词来源", "Lyrics"), 18))
-            paragraph(t("播放器通过 Android 媒体会话或媒体通知共享歌词时，会自动同步。播放器未共享时，可为当前歌曲导入 LRC。", "Lyrics sync automatically when the player shares them through Android media sessions or media notifications. You can import LRC for the current song as a fallback."))
-            action(t("为当前歌曲导入 LRC", "Import LRC for this song")) {
-                if (CompanionMusic.state.title.isBlank()) {
-                    Toast.makeText(this@CompanionActivity, t("请先播放一首歌", "Play a song first"), Toast.LENGTH_SHORT).show()
-                } else {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 81)
-                }
-            }
         }
     }
 
@@ -427,13 +409,6 @@ class CompanionActivity : Activity() {
             }
             musicTitle?.text = music.title.ifBlank { t("等待手机播放","Waiting for playback") }
             musicArtist?.text = music.artist
-            musicLyric?.text = when {
-                !allowed -> t("在系统设置中允许「音乐与歌词同步」读取通知，即可同步歌名与可用歌词。",
-                    "In system settings, allow Music & lyrics sync to read notifications and share song details.")
-                music.line.isNotBlank() -> music.line
-                music.title.isNotBlank() -> t("暂无当前歌词","No current lyrics")
-                else -> t("打开播放器即可同步","Open a player to begin")
-            }
         }
         navigation?.text=CompanionService.navigationStatus
         preview?.let { image ->
@@ -474,18 +449,5 @@ class CompanionActivity : Activity() {
         }
         if (code == 83 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) beginNavigation()
     }
-    override fun onActivityResult(code: Int,result: Int,data: Intent?) {
-        super.onActivityResult(code,result,data)
-        if (code == 81 && result == RESULT_OK) runCatching {
-            val uri=data?.data ?: return@runCatching
-            val text=contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                val chars=CharArray(200001); var count=0
-                while (count < chars.size) { val n=reader.read(chars,count,chars.size-count); if (n < 0) break; count+=n }
-                require(count <= 200000) { "LRC 文件过大" }; String(chars,0,count).removePrefix("\uFEFF")
-            }.orEmpty()
-            require(Lyrics.parse(text).isNotEmpty()) { "没有找到 LRC 时间轴" }
-            CompanionMusic.importLyrics(CompanionMusic.state.title,text)
-            Toast.makeText(this,t("歌词已导入","Lyrics imported"),Toast.LENGTH_SHORT).show()
-        }.onFailure { Toast.makeText(this,it.message ?: "LRC 读取失败",Toast.LENGTH_LONG).show() }
-    }
+
 }

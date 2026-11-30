@@ -1,9 +1,6 @@
 package com.fuckingbms.cast
 
 import android.app.Instrumentation
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadata
@@ -22,6 +19,7 @@ import java.net.ServerSocket
 import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,12 +45,9 @@ internal object CompanionMusicFrameChecks {
             check(MusicPacket.parse(rows.commit(track)).let { it.op == 2 && it.field == 0 && it.track == track })
             val title = row(track, fields[0], playing.title, width, height)
             val artist = row(track, fields[1], playing.artist, width, height)
-            val lyric = row(track, fields[2], playing.line, width, height)
-            val later = row(track, fields[2], paused.line, width, height)
-            check(!lyric.pixels.contentEquals(later.pixels)) { "Seeking must produce a different lyric row" }
-            check(title.packets + artist.packets + lyric.packets + 2 > later.packets) { "A lyric update sends fewer packets than a track" }
+            check(title.pixels.isNotEmpty() && artist.pixels.isNotEmpty())
             check(MusicPacket.parse(rows.playback(track, pausedCode)).let { it.op == 3 && it.field == 1 && it.track == track })
-            check(row(track, fields[2], "", width, height).let { it.packets == 1 && it.pixels.isEmpty() })
+            check(row(track, CompanionMusicRows.Field.ARTIST, "", width, height).let { it.packets == 1 && it.pixels.isEmpty() })
         }
     }
 
@@ -69,28 +64,9 @@ internal object CompanionMusicFrameChecks {
         }) { "Long title strip omitted its final glyphs" }
         val artist = row(1, fields[1], "演示歌手")
         check(artist.width == viewport && artist.height == 38 && 5.toByte() in artist.pixels)
-        val lyric = row(1, fields[2], "江水向东流，山川有回声。".repeat(2))
-        check(lyric.width == viewport && lyric.height == 68 && 8.toByte() in lyric.pixels)
-        val twoLines = row(1, fields[2], "江水向东流\n山川有回声")
-        check(twoLines.pixels.copyOfRange(0, viewport * 28).any { it == 8.toByte() } &&
-            twoLines.pixels.copyOfRange(viewport * 40, twoLines.pixels.size).any { it == 8.toByte() }) {
-            "Both lyric lines must fit the viewport"
-        }
         val missing = String(Character.toChars(0x10ffff))
-        check(row(1, fields[2], "歌词$missing").pixels.contentEquals(row(1, fields[2], "歌词\uFFFD").pixels)) {
+        check(row(1, fields[1], "歌手$missing").pixels.contentEquals(row(1, fields[1], "歌手\uFFFD").pixels)) {
             "A missing character must rasterize as the replacement glyph"
-        }
-        check(!lyric.pixels.contentEquals(row(1, fields[2], "海阔天空，听另一段旋律").pixels)) {
-            "Different Chinese lyrics must produce different row bitmaps"
-        }
-        val preview = CompanionFrame.music(WIDTH, HEIGHT, CompanionMusic.State("长路依然", "演示歌手", "山川有回声"))
-        try {
-            check((0 until WIDTH).any { preview.getPixel(it, 108) == CompanionFrame.palette[2] }) { "Music preview divider missing" }
-            check((102 until 108).none { y -> (0 until WIDTH).any { x -> preview.getPixel(x, y) == CompanionFrame.palette[5] } }) {
-                "Preview artist overlaps divider"
-            }
-        } finally {
-            preview.recycle()
         }
     }
 
@@ -117,46 +93,30 @@ internal object CompanionMusicFrameChecks {
         val oldAction = prefs.getString("last_action", null)
         val handler = Handler(Looper.getMainLooper())
         val calls = AtomicInteger()
-        val expected = CompanionMusic.State("手机切歌", "演示歌手", "最终是一句中文歌词", CompanionMusic.Playback.PLAYING)
-        val manager = context.getSystemService(NotificationManager::class.java)
-        val channel = "companion-replacement-test"
-        val currentNoticeId = 510
-        val previousNoticeId = 511
+        val expected = CompanionMusic.State("手机切歌", "演示歌手", CompanionMusic.Playback.PLAYING)
+        val stale = expected.copy(title = "面板切歌")
+        val original = expected.copy(title = "这是用于验证往返滚动的完整中文歌名".repeat(3) + "尾音")
         val service = Intent(context, CompanionService::class.java)
         lateinit var session: MediaSession
-        fun publish(state: CompanionMusic.State, id: String, includeLyrics: Boolean = true) {
-            val metadata = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
+        fun publish(state: CompanionMusic.State, id: String) {
+            session.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, state.artist).putString(MediaMetadata.METADATA_KEY_MEDIA_ID, id)
-            if (includeLyrics) metadata.putString("android.media.metadata.LYRICS", "[00:00]${state.line}")
-            session.setMetadata(metadata.build())
+                .putString("android.media.metadata.LYRICS", "[00:00]播放器提供的歌词").build())
         }
-        fun notifyLyric(state: CompanionMusic.State, id: Int) {
-            val notice = Notification.Builder(context, channel).setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle(state.title).setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
-                .setTicker(state.line).build().apply { flags = flags or 0x3000000 }
-            manager.notify(id, notice)
-        }
-        val stale = expected.copy(title = "面板切歌", line = "已经过时的歌词")
         instrumentation.runOnMainSync {
-            manager.createNotificationChannel(NotificationChannel(channel, "Music frame check", NotificationManager.IMPORTANCE_LOW))
             session = MediaSession(context, "companion-replacement").apply {
                 setCallback(object : MediaSession.Callback() {
                     override fun onSkipToNext() {
                         calls.incrementAndGet()
                         publish(stale, "panel")
-                        handler.postDelayed({
-                            publish(expected, "phone", includeLyrics = false)
-                            notifyLyric(expected, currentNoticeId)
-                            // 旧歌曲通知晚于手机切歌到达，仍必须匹配当前曲名。
-                            notifyLyric(stale, previousNoticeId)
-                        }, 20L)
+                        handler.postDelayed({ publish(expected, "phone") }, 20L)
                     }
                 }, handler)
                 setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_SKIP_TO_NEXT)
                     .setState(PlaybackState.STATE_PLAYING, 0L, 0f).build())
                 isActive = true
             }
-            publish(expected.copy(title = "这是用于验证往返滚动的完整中文歌名".repeat(3) + "尾音"), "original")
+            publish(original, "original")
         }
         try {
             check(CompanionMusic.hasAccess(context)) { "Grant the notification listener access before running this check" }
@@ -168,10 +128,11 @@ internal object CompanionMusicFrameChecks {
             }.use { panel ->
                 check(prefs.edit().putString("wifi_host", "127.0.0.1:${panel.port}").remove("last_action").commit())
                 instrumentation.runOnMainSync { context.startForegroundService(service) }
-                val expectedRows = listOf(expected.title, expected.artist, expected.line).mapIndexed { field, text ->
+                panel.openMusicManually()
+                val expectedRows = listOf(expected.title, expected.artist).mapIndexed { field, text ->
                     row(1, fields[field], text)
                 }
-                val final = panel.await("the final phone track and lyric") { snapshot ->
+                val final = panel.await("the final phone track") { snapshot ->
                     snapshot.playback == 2 && expectedRows.indices.all { field ->
                         snapshot.rows[field]?.pixels?.contentEquals(expectedRows[field].pixels) == true
                     }
@@ -181,28 +142,20 @@ internal object CompanionMusicFrameChecks {
                 check(!panel.oldCommitted) { "The interrupted track must never commit" }
                 check(panel.maxPayloadBytes == 494) { "Wi-Fi did not send a full binary payload" }
                 val commits = panel.commits
-                val nextLine = "同一首歌的下一句歌词"
-                instrumentation.runOnMainSync { notifyLyric(expected.copy(line = nextLine), currentNoticeId) }
-                val next = row(1, fields[2], nextLine)
-                panel.await("a lyric update for the committed track") { snapshot ->
-                    snapshot.id == final.id && snapshot.rows[2]?.pixels?.contentEquals(next.pixels) == true
-                }
                 instrumentation.runOnMainSync {
                     session.setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_SKIP_TO_NEXT)
                         .setState(PlaybackState.STATE_PAUSED, 0L, 0f).build())
                 }
                 panel.await("a playback update for the committed track") { snapshot ->
-                    snapshot.id == final.id && snapshot.playback == 1 && snapshot.rows[2]?.pixels?.contentEquals(next.pixels) == true
+                    snapshot.id == final.id && snapshot.playback == 1
                 }
-                check(panel.commits == commits) { "Lyric and playback updates must reuse the committed track" }
+                check(panel.commits == commits) { "Playback updates must reuse the committed track" }
 
             }
         } finally {
             instrumentation.runOnMainSync {
                 context.stopService(service)
                 session.release()
-                manager.cancel(currentNoticeId)
-                manager.cancel(previousNoticeId)
             }
             prefs.edit().putString("wifi_host", oldHost).putString("last_action", oldAction).commit()
         }
@@ -286,6 +239,8 @@ internal object CompanionMusicFrameChecks {
         private var shown: Track? = null
         private var originalTrack = 0
         private var interrupted = false
+        private val dashboardSync = CountDownLatch(1)
+        @Volatile private var page = -1
         val port = server.localPort
         val updates = LinkedBlockingQueue<Snapshot>()
         @Volatile var acked = false; private set
@@ -350,7 +305,7 @@ internal object CompanionMusicFrameChecks {
 
         private fun info(): String {
             val action = if (actionPending && !acked) 1 else 0
-            return """{"version":1,"encoding":"rle4","width":480,"height":320,"music_height":200,"page":0,"boot_id":1,"music_rows":true,"chunk_bytes":128,"http_chunk_bytes":1024,"action_id":$action,"action":${action * 3}}"""
+            return """{"version":1,"encoding":"rle4","width":480,"height":320,"music_height":200,"page":$page,"boot_id":1,"music_rows":true,"chunk_bytes":128,"http_chunk_bytes":1024,"action_id":$action,"action":${action * 3}}"""
         }
 
         private fun handleControl(body: JSONObject) {
@@ -363,12 +318,14 @@ internal object CompanionMusicFrameChecks {
                     shown = null
                     staged = null
                 }
-                "ping", "select" -> Unit
+                "ping" -> if (body.getInt("slot") == 1) dashboardSync.countDown()
+                "select" -> error("Playback requested panel slot ${body.getInt("slot")}")
                 else -> error("Unexpected JSON operation ${body.getString("op")}")
             }
         }
 
         private fun handleMusic(packet: MusicPacket) {
+            check(page == 0) { "Music data arrived before the panel was opened manually" }
             when (packet.op) {
                 0 -> {
                     check(shown?.id != packet.track)
@@ -376,7 +333,8 @@ internal object CompanionMusicFrameChecks {
                     staged = Track(packet.track, packet.field)
                 }
                 1 -> {
-                    val track = if (packet.field == 2) shown else staged
+                    check(packet.field in fields.indices) { "Unexpected music row ${packet.field}" }
+                    val track = staged
                     check(track != null && track.id == packet.track) { "Music field ${packet.field} sent for an unexpected track" }
                     val field = fields[packet.field]
                     if (packet.payload.isNotEmpty()) {
@@ -390,7 +348,6 @@ internal object CompanionMusicFrameChecks {
                     row.result?.let {
                         track.pending.remove(packet.field)
                         track.rows[packet.field] = it
-                        if (track === shown) emit(track)
                     }
                     maxPayloadBytes = maxOf(maxPayloadBytes, packet.payload.size)
                     if (!interrupted) {
@@ -421,6 +378,15 @@ internal object CompanionMusicFrameChecks {
 
         private fun emit(track: Track) {
             updates.add(Snapshot(track.id, track.playback, track.rows.toMap()))
+        }
+
+        fun openMusicManually() {
+            val deadline = SystemClock.elapsedRealtime() + 5000
+            while (!dashboardSync.await(100, TimeUnit.MILLISECONDS)) {
+                failure?.let { throw AssertionError("Mock panel rejected a request", it) }
+                check(SystemClock.elapsedRealtime() < deadline) { "Panel did not complete a dashboard sync cycle" }
+            }
+            page = 0
         }
 
         fun await(label: String, matches: (Snapshot) -> Boolean): Snapshot {
