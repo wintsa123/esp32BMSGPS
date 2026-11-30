@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
@@ -40,17 +40,17 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor HEAD FETCH_HEAD
       - name: Checkout released Dashboard
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: wintsa123/espBmsSetting
           ref: updates
           path: dashboard-release
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '8.14.2'
       - name: Build APK and test
@@ -61,7 +61,7 @@ jobs:
           git -c core.autocrlf=false -C dashboard-release archive HEAD | tar -x --exclude=.publication.json -C dashboard-dist
           gradle --no-daemon -p android-cast :app:testDebugUnitTest :app:assembleRelease \
             -PdashboardDist="$GITHUB_WORKSPACE/dashboard-dist"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-unsigned
           if-no-files-found: error
@@ -82,7 +82,7 @@ jobs:
       TAG: ${{ github.ref_name }}
       EXPECTED_CERT: 37434561c3217e5ff43ae6a705dd17679cbd8918a3795dc05d41229ae369d05e
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android-unsigned
           path: build-input
