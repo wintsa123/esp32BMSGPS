@@ -28,14 +28,15 @@ jobs:
       commit: ${{ steps.tag.outputs.commit }}
       artifact: ${{ steps.tag.outputs.artifact }}
     steps:
-      - name: Check the caller event and tag
+      - name: Validate the release trigger
+        if: inputs.publish || github.ref_type == 'tag'
         shell: bash
         env:
-          TAG_DELETED: ${{ github.event.deleted }}
+          TAG_CREATED: ${{ github.event.created }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$TAG_DELETED" == true ||
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$TAG_CREATED" != true ||
                 ! "$GITHUB_REF_NAME" =~ ^ios-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo 'Expected a tag push in the caller repository with an ios-vX.Y.Z tag.' >&2
+            echo 'Expected the creation of an ios-vX.Y.Z tag in the caller repository.' >&2
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,6 +44,14 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: ${{ inputs.publish && '0' || '1' }}
+      - name: Check that the release commit belongs to the default branch
+        if: inputs.publish
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
       - name: Record the checked-out commit
         id: tag
         shell: bash
@@ -98,7 +107,11 @@ jobs:
           app = apps[0]
           output = work / "output"
           output.mkdir()
-          ipa = output / f"{tag}-unsigned.ipa"
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          version = info.get("CFBundleShortVersionString")
+          if not isinstance(version, str) or not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", version):
+              raise SystemExit("CFBundleShortVersionString must use X.Y.Z")
+          ipa = output / f"ios-v{version}-unsigned.ipa"
           payload = work / "Payload"
           payload.mkdir()
           subprocess.run(["ditto", str(app), str(payload / app.name)], check=True)
@@ -114,7 +127,9 @@ jobs:
               info = plistlib.loads(archive.read(prefix + "Info.plist"))
               if info.get("CFBundlePackageType") != "APPL" or info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]:
                   raise SystemExit("IPA does not contain an iPhoneOS application")
-              if info.get("CFBundleShortVersionString") != tag.removeprefix("ios-v"):
+              if info.get("CFBundleShortVersionString") != version:
+                  raise SystemExit("CFBundleShortVersionString changed during packaging")
+              if os.environ["GITHUB_REF_TYPE"] == "tag" and tag != f"ios-v{version}":
                   raise SystemExit("CFBundleShortVersionString does not match the tag")
               build = info.get("CFBundleVersion")
               if not isinstance(build, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", build):
@@ -188,7 +203,11 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
+          if assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); then
+            if grep -Fxq "${ipa##*/}" <<< "$assets"; then
+              echo 'This release already contains its IPA.'
+              exit 0
+            fi
             gh release upload "$tag" "$ipa" --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$tag" "$ipa" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \

@@ -117,7 +117,7 @@ GitHub Releases 的 `browser_download_url` 会跳转到附件域名，当前禁�
 
 R2 CORS 允许实际前端来源与 WebView 资源来源、GET/HEAD/必要 OPTIONS，暴露需要读取的 ETag/Content-Length；只开放用到的请求头，不需要凭据。带 Origin 的真实跨域请求必须检查，而不能只测 curl 默认请求；R2 官方说明修改 CORS 后旧缓存可能保留旧头，需要 purge。生产允许来源应按实际配置固定，禁止因为测试方便给管理接口开放通配。原生 HTTP 客户端不受浏览器 CORS 限制，仍必须执行 HTTPS/同源/签名验证。
 
-现有 `scripts/publish-update-server.py` 只生成 Vercel APK/固件数据，APK 版本取 Gradle，固件四位 code 是 CRC32 modulo 10000；该 code 用于现有设备校验，不是来源签名。旧 manifest 没有签名和完整 hash，不宣称已获得同等安全性。后续兼容新增 SHA-256、固件 profile/chip/flash容量/分区布局/最低 bootloader 与版本门槛后，仍要分别确认 App 读取器和设备 OTA 接收器实际执行。APK 必须 Android 正式签名并验证签名证书；固件正式渠道需结合设备支持的 secure boot / signed OTA，不能只校验文件名、四位码或 manifest 文本。
+Android V2 通过 [Android 发布工作流](../android-cast/RELEASE.md)生成签名 APK 和清单。`scripts/publish-update-server.py --firmware-only` 可暂存固件数据。固件四位 code 是 CRC32 modulo 10000；该 code 用于现有设备校验，不是来源签名。旧 manifest 没有签名和完整 hash，不宣称已获得同等安全性。后续兼容新增 SHA-256、固件 profile/chip/flash容量/分区布局/最低 bootloader 与版本门槛后，仍要分别确认 App 读取器和设备 OTA 接收器实际执行。APK 必须 Android 正式签名并验证签名证书；固件正式渠道需结合设备支持的 secure boot / signed OTA，不能只校验文件名、四位码或 manifest 文本。
 
 本轮实现边界：Web 有独立签名文件清单、后台完整下载校验与待激活缓存；APK、固件卡仍兼容原目录检查。为后两者补签名清单、SHA-256 强制校验和硬件门槛属于后续分发升级规划，不因 Web 已验签而自动获得。
 

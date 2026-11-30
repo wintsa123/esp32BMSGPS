@@ -1,32 +1,24 @@
 # Android 自动分发
 
-日常 PR 和 `main` 的 Android 改动会运行测试和无签名 Release 构建。正式分发由 `android-vX.Y.Z` 标签触发，标签必须指向已进入 `main` 的提交。APK 从 Dashboard 仓库已发布的 `updates` 提交内置网页。
+PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。正式分发由 `android-vX.Y.Z` 标签触发，标签须指向已进入 `main` 的提交。APK 固定使用 Dashboard 仓库 `updates` 当时已正式发布的网页快照。
 
-## 一次性配置
+## 从 0.4.12 迁移
 
-在本仓库建立 `android-production` GitHub Environment，为拥有发布权限的 `android-v*` 标签配置部署规则，并用标签规则集限制这些标签的创建、更新和删除。配置以下 Environment Secrets。
+从 `0.4.13` 起，APK 使用 `com.fuckingbms.cast.v2` 和新发行证书。请从 GitHub Release 或网站下载 V2 APK 并独立安装。两个版本可以并存，V2 使用独立的应用数据。旧版仍使用原有清单和签名。V2 从 `/apk/v2/latest.json` 检查 APK 更新，从 `/web/v2/manifest-*.json` 检查网页更新。
 
-| Secret | 内容 |
-| --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | 线上 APK 原有 keystore 的 Base64 |
-| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
-| `ANDROID_KEY_ALIAS` | 原有签名密钥的别名 |
-| `ANDROID_KEY_PASSWORD` | 签名密钥密码 |
-| `DASHBOARD_RELEASE_TOKEN` | 可向 `wintsa123/espBmsSetting` 发送仓库事件的最小权限凭据。细粒度 PAT 仅授权该仓库，仓库权限 `Contents: Read and write` |
+`android-production` 环境提供 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。正式签名必须使用同一份 V2 密钥，工作流会校验 APK 证书、包名、版本和 SHA-256。保管好 keystore 及其密码。
 
-流程固定校验线上 `0.4.12` APK 的签名证书。使用新生成的调试 keystore 会导致校验失败。Dashboard 仓库的生产环境也须按其 `DEPLOY.md` 配置，并先完成一次网页发布以记录 Worker 源码版本。
+## 发布新版本
 
-## 发布一个新版本
-
-在 `android-cast/app/build.gradle.kts` 更新 `versionName`，并把 `versionCode` 提高到超过现有分发版本。合并 `main` 后打标签，以下为格式示例。
+更新 `app/build.gradle.kts` 中的 `versionName` 和递增的 `versionCode`，合并后创建对应标签。
 
 ```sh
 git tag android-v0.4.13 <main-commit>
 git push origin refs/tags/android-v0.4.13
 ```
 
-验证通过后，流程发布签名 APK 和更新清单到本仓库 GitHub Release，再通知 Dashboard 仓库发布到 Cloudflare 和 GitHub Raw。请在两个仓库的 Actions 页面核对结果。若分发失败，可重跑失败的发布工作流，已公开的 Release 资产会复用。正式网页版本和 Android APK 可独立发布。
+工作流将签名 APK 与更新清单上传到 GitHub Release。Dashboard 仓库定时获取最新的正式 Android Release，分别将同一快照发布到 Cloudflare 和 GitHub Raw。首次启用 V2 时，先在 Dashboard 仓库发布一次网页，再打 Android 标签。分发失败时可在对应仓库重跑发布工作流。
 
-## IPA
+## iOS
 
-当前公开源码包含 Android 和网页工程。iOS 源码仓可使用 [IPA 自签发布流程](../docs/ios-self-sign.md)，由车友使用自己的 Apple 账号完成签名安装。接入需要可编译的 Xcode 工程和共享 scheme。
+[iOS 自签分发](../docs/ios-self-sign.md) 使用独立的 `ios-vX.Y.Z` 标签。

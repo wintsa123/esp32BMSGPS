@@ -14,7 +14,7 @@ internal object UpdateApi {
         GITHUB("github", "GitHub", "https://raw.githubusercontent.com/wintsa123/espBmsSetting/updates/");
         companion object { fun from(value: String?) = entries.firstOrNull { it.id == value } }
     }
-    private const val APK_MANIFEST_PATH = "/apk/latest.json"
+    private const val APK_MANIFEST_PATH = "/apk/v2/latest.json"
     private const val FIRMWARE_MANIFEST_PATH = "/firmware/firmware.json"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
@@ -22,7 +22,9 @@ internal object UpdateApi {
     fun checkApkUpdate(source: Source? = null, fetch: (String) -> String = ::getJson): ApkRelease? =
         catalog(APK_MANIFEST_PATH, source, fetch) { body, url ->
             val release = parseApkRelease(body) ?: throw IOException("无效的 App 更新清单")
-            release.copy(url = releaseUrl(release.url, url))
+            val fileName = "two-wheel-control-${release.versionCode}.apk"
+            require(release.url == "/apk/v2/$fileName") { "App 更新下载路径与版本不匹配" }
+            release.copy(url = releaseUrl(fileName, url))
         }
 
     private fun <T> catalog(path: String, source: Source?, fetch: (String) -> String, parse: (String, String) -> T): T {
