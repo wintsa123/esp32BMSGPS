@@ -1,0 +1,172 @@
+name: Build iOS IPA
+
+on:
+  workflow_call:
+    inputs:
+      project_path:
+        description: Path to the checked-in .xcodeproj or .xcworkspace, relative to the caller repository
+        required: true
+        type: string
+      scheme:
+        description: Shared Xcode scheme that builds one iOS application
+        required: true
+        type: string
+      verify_release:
+        description: Require a release tag pointing to a commit on the default branch
+        type: boolean
+        default: false
+    outputs:
+      commit:
+        description: The checked-out commit that produced the attached IPA
+        value: ${{ jobs.build.outputs.commit }}
+      artifact:
+        description: The Actions artifact containing the IPA
+        value: ${{ jobs.build.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned iOS device IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      artifact: ${{ steps.tag.outputs.artifact }}
+    steps:
+      - name: Validate the release trigger
+        if: inputs.verify_release || github.ref_type == 'tag'
+        shell: bash
+        env:
+          TAG_CREATED: ${{ github.event.created }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$TAG_CREATED" != true ||
+                ! "$GITHUB_REF_NAME" =~ ^ios-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected the creation of an ios-vX.Y.Z tag in the caller repository.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: ${{ inputs.verify_release && '0' || '1' }}
+      - name: Check that the release commit belongs to the default branch
+        if: inputs.verify_release
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+      - name: Record the checked-out commit
+        id: tag
+        shell: bash
+        run: |
+          commit=$(git rev-parse --verify HEAD)
+          printf 'commit=%s\nartifact=ios-self-sign-%s\n' "$commit" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Build Release for iPhoneOS
+        shell: bash
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+          SCHEME: ${{ inputs.scheme }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          relative = Path(os.environ["PROJECT_PATH"])
+          project = (workspace / relative).resolve()
+          kinds = {".xcodeproj": "-project", ".xcworkspace": "-workspace"}
+          if (relative.is_absolute() or not project.is_relative_to(workspace)
+                  or not project.is_dir() or project.suffix not in kinds):
+              raise SystemExit("project_path must name an .xcodeproj or .xcworkspace inside the caller checkout")
+          scheme = os.environ["SCHEME"]
+          if not scheme.strip() or scheme.startswith("-") or "\n" in scheme or "\r" in scheme:
+              raise SystemExit("scheme must be a shared Xcode scheme name")
+
+          derived = Path(os.environ["RUNNER_TEMP"]) / "ios-self-sign" / "DerivedData"
+          subprocess.run([
+              "xcodebuild", kinds[project.suffix], str(project), "-scheme", scheme,
+              "-configuration", "Release", "-sdk", "iphoneos", "-destination", "generic/platform=iOS",
+              "-derivedDataPath", str(derived), "CODE_SIGNING_ALLOWED=NO", "build",
+          ], cwd=workspace, check=True)
+          PY
+      - name: Package and validate the IPA
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import re
+          import stat
+          import subprocess
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          work = Path(os.environ["RUNNER_TEMP"]) / "ios-self-sign"
+          apps = list((work / "DerivedData/Build/Products/Release-iphoneos").glob("*.app"))
+          if len(apps) != 1 or not apps[0].is_dir():
+              raise SystemExit("Expected one top-level .app in the Release-iphoneos build products")
+          app = apps[0]
+          output = work / "output"
+          output.mkdir()
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          version = info.get("CFBundleShortVersionString")
+          if not isinstance(version, str) or not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", version):
+              raise SystemExit("CFBundleShortVersionString must use X.Y.Z")
+          ipa = output / f"ios-v{version}-unsigned.ipa"
+          payload = work / "Payload"
+          payload.mkdir()
+          subprocess.run(["ditto", str(app), str(payload / app.name)], check=True)
+          subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", str(payload), str(ipa)], check=True)
+
+          prefix = f"Payload/{app.name}/"
+          with ZipFile(ipa) as archive:
+              names = archive.namelist()
+              if any(name != "Payload/" and not name.startswith(prefix) for name in names):
+                  raise SystemExit("IPA must contain just Payload/<app>.app")
+              if len(names) != len(set(names)) or archive.testzip() is not None:
+                  raise SystemExit("IPA contains duplicate or corrupt entries")
+              info = plistlib.loads(archive.read(prefix + "Info.plist"))
+              if info.get("CFBundlePackageType") != "APPL" or info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]:
+                  raise SystemExit("IPA does not contain an iPhoneOS application")
+              if info.get("CFBundleShortVersionString") != version:
+                  raise SystemExit("CFBundleShortVersionString changed during packaging")
+              if os.environ["GITHUB_REF_TYPE"] == "tag" and tag != f"ios-v{version}":
+                  raise SystemExit("CFBundleShortVersionString does not match the tag")
+              build = info.get("CFBundleVersion")
+              if not isinstance(build, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", build):
+                  raise SystemExit("CFBundleVersion must contain one to three numeric components")
+              if any(name.endswith("/embedded.mobileprovision") for name in names):
+                  raise SystemExit("IPA contains an embedded provisioning profile")
+              executable = info.get("CFBundleExecutable")
+              if (not isinstance(executable, str) or executable in {"", ".", ".."}
+                      or Path(executable).name != executable):
+                  raise SystemExit("Invalid CFBundleExecutable")
+              entry = archive.getinfo(prefix + executable)
+              mode = entry.external_attr >> 16
+              if not stat.S_ISREG(mode) or not mode & 0o111:
+                  raise SystemExit("IPA application executable is not an executable regular file")
+              binary = work / "validate-executable"
+              binary.write_bytes(archive.read(entry))
+
+          result = subprocess.run(
+              ["xcrun", "vtool", "-arch", "arm64", "-show-build", str(binary)],
+              check=True, text=True, stdout=subprocess.PIPE,
+          )
+          platforms = re.findall(r"^\s*platform\s+(\S+)\s*$", result.stdout, re.MULTILINE)
+          if platforms != ["IOS"]:
+              raise SystemExit("IPA executable must include an arm64 iOS device slice")
+          print(f"Validated {ipa.name} (CFBundleVersion {build})")
+          PY
+      - name: Save validated IPA to Actions artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.tag.outputs.artifact }}
+          path: ${{ runner.temp }}/ios-self-sign/output/*.ipa
+          if-no-files-found: error
+          compression-level: 0

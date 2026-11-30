@@ -1,30 +1,15 @@
-name: iOS CI and IPA release
+name: iOS IPA release
 
 on:
-  pull_request:
-    paths:
-      - 'ios-cast/**'
-      - '.github/workflows/ios-*.yml'
   push:
-    branches: [main]
-    paths:
-      - 'ios-cast/**'
-      - '.github/workflows/ios-*.yml'
     tags: ['ios-v*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    if: github.ref_type != 'tag'
-    uses: ./.github/workflows/ios-self-sign.yml
-    with:
-      project_path: ios-cast/ESPCast.xcodeproj
-      scheme: ESPCast
   release:
-    if: github.repository == 'wintsa123/esp32BMSGPS' && github.ref_type == 'tag'
+    if: github.repository == 'wintsa123/esp32BMSGPS' && github.event.created
     permissions:
       contents: write
     uses: ./.github/workflows/ios-self-sign.yml

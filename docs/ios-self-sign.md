@@ -4,7 +4,7 @@
 
 ## CI 与发布
 
-对 iOS 工程的 PR 和 `main` 推送会在 GitHub 的 macOS runner 上构建 iPhone 版。可以在 Actions 手动运行 `iOS CI and IPA release` 构建包。构建成功后，从 `ios-self-sign-*` artifact 下载未签名 IPA。
+对 iOS 工程的 PR 和 `main` 推送会在 GitHub 的 macOS runner 上构建 iPhone 版。可以在 Actions 手动运行 `iOS CI` 构建包。构建成功后，从 `ios-self-sign-*` artifact 下载未签名 IPA。
 
 将项目的 `MARKETING_VERSION` 改为 `X.Y.Z`，并增加 `CURRENT_PROJECT_VERSION`。合并到 `main` 后，将 `ios-vX.Y.Z` 标签指向对应的提交。工作流校验 IPA 的版本和 arm64 iPhoneOS 可执行文件，再把 `ios-vX.Y.Z-unsigned.ipa` 上传到 GitHub Release。CI 无需 Apple 账号、证书或描述文件。
 
