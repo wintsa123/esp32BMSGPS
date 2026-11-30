@@ -115,6 +115,7 @@ typedef enum {
     ESP_BMS_LVGL_ACTION_SELECT_BMS_MINGTANG = 43,
     ESP_BMS_LVGL_ACTION_SELECT_BMS_EM02 = 44,
     ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH = 45,
+    ESP_BMS_LVGL_ACTION_SET_PHONE_VOLUME = 46,
 } esp_bms_lvgl_action_t;
 
 #define ESP_BMS_LVGL_ACTION_EVENT_FLAG_COMMITTED (UINT8_C(1) << 0)
@@ -126,6 +127,7 @@ typedef enum {
 #define ESP_BMS_LVGL_ACTION_EVENT_FLAG_NUMERIC_DELTA_VALID (UINT8_C(1) << 6)
 #define ESP_BMS_LVGL_ACTION_EVENT_FLAG_CONTROLLER_SETTING_VALID (UINT8_C(1) << 7)
 #define ESP_BMS_LVGL_ROTATE_SAVE_DELAY_MS 2000U
+#define ESP_BMS_LVGL_PHONE_VOLUME_HID_REFERENCE_PERCENT 50U
 
 typedef struct {
     esp_bms_lvgl_action_t action;
@@ -474,6 +476,12 @@ esp_err_t esp_bms_lvgl_ui_set_page(esp_bms_lvgl_page_t page, bool animated);
 int esp_bms_lvgl_ui_companion_page(void);
 bool esp_bms_lvgl_ui_companion_connected(void);
 void esp_bms_lvgl_ui_companion_action(uint32_t *id, uint32_t *action);
+/* Publish the BLE notification session from GAP. Zero invalidates it immediately. */
+void esp_bms_lvgl_ui_companion_ble_session(uint32_t session);
+/* Called with the LVGL lock held. */
+esp_err_t esp_bms_lvgl_ui_companion_phone_volume_report(uint32_t session, uint8_t percent);
+void esp_bms_lvgl_ui_companion_ble_action(uint32_t session, uint32_t *id, uint32_t *action, uint8_t *value);
+bool esp_bms_lvgl_ui_companion_phone_volume_ack(uint32_t session, uint32_t id);
 #define ESP_BMS_COMPANION_MUSIC_TITLE_MAX_WIDTH 4096U
 esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
                                     uint32_t frame, uint16_t width, uint16_t height,

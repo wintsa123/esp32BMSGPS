@@ -2,6 +2,9 @@
 #include "esp_bms_companion_codec.h"
 
 #define COMPANION_TTL_MS 45000U
+#define COMPANION_PHONE_VOLUME_TTL_MS 15000U
+#define COMPANION_PHONE_VOLUME_ACTION_TIMEOUT_MS 10000U
+#define COMPANION_ACTION_SET_PHONE_VOLUME 6U
 #define COMPANION_TRANSFER_TIMEOUT_MS 15000U
 #define COMPANION_MAX_IMAGE_PIXELS 153600U
 
@@ -57,6 +60,108 @@ static bool contact_seen;
 static uint32_t action_sequence;
 static struct { uint32_t id, action, time; } actions[8];
 static unsigned action_count;
+static uint32_t active_ble_session;
+static struct {
+    uint32_t session;
+    uint32_t seen;
+    uint32_t revision;
+    uint8_t percent;
+} phone_volume;
+static struct {
+    uint32_t id;
+    uint32_t time;
+    uint32_t report_revision_at_delivery;
+    uint8_t percent;
+    bool active;
+    bool delivered;
+} phone_volume_request;
+
+void esp_bms_lvgl_ui_companion_ble_session(uint32_t session)
+{
+    __atomic_store_n(&active_ble_session, session, __ATOMIC_RELEASE);
+}
+
+static bool companion_ble_session_is_current(uint32_t session)
+{
+    return session != 0 && session == __atomic_load_n(&active_ble_session, __ATOMIC_ACQUIRE);
+}
+
+static bool companion_phone_volume_is_fresh(void)
+{
+    if (!companion_ble_session_is_current(phone_volume.session) ||
+        lv_tick_get() - phone_volume.seen >= COMPANION_PHONE_VOLUME_TTL_MS) {
+        phone_volume_request.active = false;
+        return false;
+    }
+    if (phone_volume_request.active &&
+        lv_tick_get() - phone_volume_request.time >= COMPANION_PHONE_VOLUME_ACTION_TIMEOUT_MS) {
+        phone_volume_request.active = false;
+    }
+    return true;
+}
+
+bool companion_phone_volume_get(uint8_t *percent)
+{
+    if (!companion_phone_volume_is_fresh()) return false;
+    if (percent) *percent = phone_volume_request.active ? phone_volume_request.percent : phone_volume.percent;
+    return true;
+}
+
+bool companion_phone_volume_set(uint8_t percent)
+{
+    uint8_t current;
+    if (percent > 100U || !companion_phone_volume_get(&current)) return false;
+    if (percent == current) return true;
+    if (++action_sequence == 0) ++action_sequence;
+    phone_volume_request.id = action_sequence;
+    phone_volume_request.time = lv_tick_get();
+    phone_volume_request.percent = percent;
+    phone_volume_request.active = true;
+    phone_volume_request.delivered = false;
+    return true;
+}
+
+esp_err_t esp_bms_lvgl_ui_companion_phone_volume_report(uint32_t session, uint8_t percent)
+{
+    if (percent > 100U) return ESP_ERR_INVALID_ARG;
+    if (!companion_ble_session_is_current(session)) return ESP_ERR_INVALID_STATE;
+    const bool was_fresh = companion_phone_volume_is_fresh();
+    phone_volume.session = session;
+    phone_volume.seen = lv_tick_get();
+    ++phone_volume.revision;
+    phone_volume.percent = percent;
+    if (was_fresh && phone_volume_request.active && !phone_volume_request.id) {
+        phone_volume_request.active = false;
+    }
+    return ESP_OK;
+}
+
+void esp_bms_lvgl_ui_companion_ble_action(uint32_t session, uint32_t *id, uint32_t *action, uint8_t *value)
+{
+    esp_bms_lvgl_ui_companion_action(id, action);
+    *value = 0;
+    if (*id || !companion_ble_session_is_current(session) || !companion_phone_volume_is_fresh() ||
+        !phone_volume_request.active || !phone_volume_request.id) return;
+    *id = phone_volume_request.id;
+    *action = COMPANION_ACTION_SET_PHONE_VOLUME;
+    *value = phone_volume_request.percent;
+    if (!phone_volume_request.delivered) {
+        phone_volume_request.delivered = true;
+        phone_volume_request.report_revision_at_delivery = phone_volume.revision;
+    }
+}
+
+bool esp_bms_lvgl_ui_companion_phone_volume_ack(uint32_t session, uint32_t id)
+{
+    if (!id || !companion_ble_session_is_current(session) || !companion_phone_volume_is_fresh() ||
+        !phone_volume_request.active || !phone_volume_request.delivered || phone_volume_request.id != id) return false;
+    /* ACK 停止重发，手机实际值可以在其前后到达。 */
+    phone_volume_request.id = 0;
+    if (phone_volume.revision != phone_volume_request.report_revision_at_delivery) {
+        phone_volume_request.active = false;
+    }
+    return true;
+}
 
 bool esp_bms_lvgl_ui_companion_connected(void)
 {

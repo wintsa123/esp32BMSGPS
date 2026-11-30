@@ -1322,6 +1322,8 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     const bool screen_locked = UI_FLAG(SCREEN_LOCKED);
     const bool rotate_toast_active = UI_FLAG(QUICK_ROTATE_TOAST_ACTIVE);
     const uint8_t quick_level_position = s_ui.quick_level_position;
+    const uint8_t phone_volume = s_ui.quick_phone_volume_percent;
+    const bool phone_volume_enabled = s_ui.quick_phone_volume_enabled;
     const quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT] = {
         s_ui.quick_layouts[QUICK_LAYOUT_PORTRAIT],
         s_ui.quick_layouts[QUICK_LAYOUT_LANDSCAPE],
@@ -1361,6 +1363,8 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     s_ui.display = display;
     s_ui.pending_event = pending_event;
     s_ui.quick_level_position = quick_level_position;
+    s_ui.quick_phone_volume_percent = phone_volume;
+    s_ui.quick_phone_volume_enabled = phone_volume_enabled;
     memcpy(s_ui.quick_layouts, quick_layouts, sizeof(s_ui.quick_layouts));
     if (snapshot) {
         memcpy(&s_ui.last_snapshot, snapshot, sizeof(s_ui.last_snapshot));

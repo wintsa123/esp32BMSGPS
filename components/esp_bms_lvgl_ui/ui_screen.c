@@ -1886,24 +1886,7 @@ void create_screen(lv_display_t *display)
     lv_obj_add_event_cb(s_ui.quick_panel, return_swipe_event_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_ui.quick_panel, return_swipe_event_cb, LV_EVENT_PRESS_LOST, NULL);
 
-#if CONFIG_ESP_BMS_LVGL_BRIDGE_BACKLIGHT_DIMMING
-    (void)quick_level_tile(s_ui.quick_panel,
-                           quick_layout->brightness.x,
-                           quick_layout->brightness.y,
-                           quick_layout->brightness.w,
-                           quick_layout->brightness.h,
-                           QUICK_LEVEL_BRIGHTNESS,
-                           85U);
-#endif
-#if ESP_BMS_FEATURE_AUDIO
-    (void)quick_level_tile(s_ui.quick_panel,
-                           quick_layout->volume.x,
-                           quick_layout->volume.y,
-                           quick_layout->volume.w,
-                           quick_layout->volume.h,
-                           QUICK_LEVEL_VOLUME,
-                           65U);
-#endif
+    quick_level_group_create(s_ui.quick_panel, &quick_layout->levels);
 
     const int32_t quick_edit_size = quick_edit_button_size();
     const int32_t quick_edit_icon_size =
@@ -1914,7 +1897,7 @@ void create_screen(lv_display_t *display)
                                    quick_edit_size,
                                    quick_edit_size,
                                    COLOR_PANEL_ALT);
-    lv_obj_set_style_radius(s_ui.quick_edit_button, 8, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_ui.quick_edit_button, quick_edit_size / 3, LV_PART_MAIN);
     lv_obj_add_flag(s_ui.quick_edit_button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_ui.quick_edit_button, quick_edit_event_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_ui.quick_edit_button, quick_edit_event_cb, LV_EVENT_RELEASED, NULL);

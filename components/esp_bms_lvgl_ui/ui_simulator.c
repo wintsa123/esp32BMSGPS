@@ -564,22 +564,63 @@ static bool simulator_quick_level_drag(lv_indev_t *indev, lv_obj_t *track,
     lv_obj_get_coords(track, &area);
     const int32_t x = (area.x1 + area.x2) / 2;
     const int32_t y = (area.y1 + area.y2) / 2;
-    const bool vertical = quick_layout_ensure_current()->tools_vertical;
+    const bool volume = expected_action != ESP_BMS_LVGL_ACTION_SET_BRIGHTNESS;
+    const bool vertical = s_ui.width >= s_ui.height;
+    const bool track_matches_orientation = vertical ? lv_area_get_height(&area) > lv_area_get_width(&area) :
+                                                     lv_area_get_width(&area) > lv_area_get_height(&area);
     const lv_point_t low = vertical ? (lv_point_t){ x, area.y2 - 2 } : (lv_point_t){ area.x1 + 2, y };
     const lv_point_t high = vertical ? (lv_point_t){ x, area.y1 + 2 } : (lv_point_t){ area.x2 - 2, y };
     esp_bms_lvgl_action_event_t preview = { 0 };
     esp_bms_lvgl_action_event_t commit = { 0 };
     simulator_pointer_event(indev, low.x, low.y, LV_INDEV_STATE_PRESSED);
+    const bool preview_shows_dashboard = lv_obj_get_style_bg_opa(s_ui.quick_panel, LV_PART_MAIN) == LV_OPA_TRANSP;
     (void)esp_bms_lvgl_ui_take_action_event(&preview);
     simulator_pointer_event(indev, high.x, high.y, LV_INDEV_STATE_PRESSED);
     simulator_pointer_event(indev, high.x, high.y, LV_INDEV_STATE_RELEASED);
     (void)esp_bms_lvgl_ui_take_action_event(&commit);
-    const bool volume = expected_action == ESP_BMS_LVGL_ACTION_SET_VOLUME;
-    const uint8_t low_value = volume ? preview.volume_percent : preview.brightness_percent;
-    const uint8_t high_value = volume ? commit.volume_percent : commit.brightness_percent;
-    return preview.action == expected_action && !esp_bms_lvgl_action_event_flag_get(&preview, ESP_BMS_LVGL_ACTION_EVENT_FLAG_COMMITTED) &&
+    const bool restored = lv_obj_get_style_bg_opa(s_ui.quick_panel, LV_PART_MAIN) == LV_OPA_COVER;
+    const bool preview_ok = volume ? preview.action == ESP_BMS_LVGL_ACTION_NONE :
+                                    preview.action == expected_action &&
+                                    !esp_bms_lvgl_action_event_flag_get(&preview, ESP_BMS_LVGL_ACTION_EVENT_FLAG_COMMITTED);
+    return track_matches_orientation && preview_ok && preview_shows_dashboard == !volume && restored &&
            commit.action == expected_action && esp_bms_lvgl_action_event_flag_get(&commit, ESP_BMS_LVGL_ACTION_EVENT_FLAG_COMMITTED) &&
-           low_value < high_value && UI_FLAG(QUICK_PANEL_OPEN);
+           (volume ? commit.volume_percent >= 85U : preview.brightness_percent < commit.brightness_percent) &&
+           UI_FLAG(QUICK_PANEL_OPEN);
+}
+
+static bool simulator_quick_levels_reorder(lv_indev_t *indev)
+{
+    quick_panel_layout_t *layout = quick_layout_ensure_current();
+    const quick_panel_layout_t saved = *layout;
+    lv_area_t volume;
+    lv_obj_get_coords(s_ui.quick_volume_tile, &volume);
+    const lv_point_t start = { (volume.x1 + volume.x2) / 2, (volume.y1 + volume.y2) / 2 };
+    const lv_point_t end = { start.x + saved.items[0].x - saved.levels.x,
+                             start.y + saved.items[0].y - saved.levels.y };
+    set_quick_edit_mode(true);
+    lv_indev_set_long_press_time(indev, 1);
+    simulator_pointer_event(indev, start.x, start.y, LV_INDEV_STATE_PRESSED);
+    lv_delay_ms(8);
+    simulator_pointer_event(indev, start.x, start.y, LV_INDEV_STATE_PRESSED);
+    const bool group_grabbed = s_ui.quick_drag_obj == s_ui.quick_level_group;
+    simulator_pointer_event(indev, end.x, end.y, LV_INDEV_STATE_PRESSED);
+    lv_obj_update_layout(s_ui.root);
+    simulator_pointer_event(indev, end.x, end.y, LV_INDEV_STATE_RELEASED);
+    set_quick_edit_mode(false);
+    const bool moved = layout->levels.x == saved.items[0].x && layout->levels.y == saved.items[0].y &&
+                       lv_obj_get_parent(s_ui.quick_volume_tile) == s_ui.quick_level_group &&
+                       (!s_ui.quick_brightness_tile || lv_obj_get_parent(s_ui.quick_brightness_tile) == s_ui.quick_level_group);
+    if (!group_grabbed || !moved) {
+        ESP_LOGW(TAG, "level reorder: grabbed=%u actual=(%d,%d) expected=(%d,%d)",
+                 (unsigned)group_grabbed, layout->levels.x, layout->levels.y, saved.items[0].x, saved.items[0].y);
+    }
+    *layout = saved;
+    // 冒烟用例只验证编辑行为，保留进入测试前的布局。
+    lv_anim_delete(s_ui.quick_level_group, NULL);
+    lv_anim_delete(s_ui.quick_panel_items[0], NULL);
+    lv_obj_set_pos(s_ui.quick_level_group, saved.levels.x, saved.levels.y);
+    lv_obj_set_pos(s_ui.quick_panel_items[0], saved.items[0].x, saved.items[0].y);
+    return group_grabbed && moved;
 }
 
 static bool simulator_settings_return_and_quick_levels_smoke(void)
@@ -597,7 +638,6 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
 
     const esp_bms_lvgl_action_event_t saved_event = s_ui.pending_event;
     const uint8_t saved_brightness = s_ui.quick_brightness_percent;
-    const uint8_t saved_volume = s_ui.quick_volume_percent;
     const int32_t x = s_ui.width / 2;
     const int32_t bottom = s_ui.height - 3;
     const int32_t end_y = bottom - RETURN_HOME_SWIPE_MIN_DY - 15;
@@ -625,17 +665,35 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     lv_obj_update_layout(s_ui.root);
     const bool brightness_drag = simulator_quick_level_drag(indev, s_ui.quick_brightness_track,
                                                             ESP_BMS_LVGL_ACTION_SET_BRIGHTNESS);
+    esp_bms_dashboard_snapshot_t snapshot = s_ui.last_snapshot;
+    esp_bms_dashboard_snapshot_flag_set(&snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, false);
+    snapshot.ble_media_hid_connected = false;
+    update_quick_item_colors(&snapshot);
+    lv_area_t volume;
+    lv_obj_get_coords(s_ui.quick_volume_track, &volume);
+    const int32_t volume_x = (volume.x1 + volume.x2) / 2;
+    const int32_t volume_y = (volume.y1 + volume.y2) / 2;
+    simulator_pointer_event(indev, volume_x, volume_y, LV_INDEV_STATE_PRESSED);
+    simulator_pointer_event(indev, volume_x, volume_y, LV_INDEV_STATE_RELEASED);
+    const bool volume_muted = s_ui.pending_event.action == ESP_BMS_LVGL_ACTION_NONE &&
+                              lv_obj_has_flag(s_ui.quick_volume_fill, LV_OBJ_FLAG_HIDDEN);
+    esp_bms_dashboard_snapshot_flag_set(&snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, true);
+    snapshot.ble_media_hid_connected = true;
+    snapshot.ble_media_hid_suspended = false;
+    update_quick_item_colors(&snapshot);
     const bool volume_drag = simulator_quick_level_drag(indev, s_ui.quick_volume_track,
-                                                        ESP_BMS_LVGL_ACTION_SET_VOLUME);
+                                                        ESP_BMS_LVGL_ACTION_SET_PHONE_VOLUME);
+    const bool pair_drag = simulator_quick_levels_reorder(indev);
+    update_quick_item_colors(&s_ui.last_snapshot);
     set_quick_panel_open(false);
     set_quick_brightness_value(saved_brightness, false, true);
-    set_quick_volume_value(saved_volume, false, true);
     s_ui.pending_event = saved_event;
     lv_indev_delete(indev);
-    if (!settings_root_home || !settings_scroll_stayed || !settings_detail_home || !brightness_drag || !volume_drag) {
-        ESP_LOGW(TAG, "touch smoke: root=%u scroll=%u detail=%u brightness=%u volume=%u",
+    if (!settings_root_home || !settings_scroll_stayed || !settings_detail_home || !brightness_drag ||
+        !volume_muted || !volume_drag || !pair_drag) {
+        ESP_LOGW(TAG, "touch smoke: root=%u scroll=%u detail=%u brightness=%u muted=%u volume=%u pair=%u",
                  (unsigned)settings_root_home, (unsigned)settings_scroll_stayed, (unsigned)settings_detail_home,
-                 (unsigned)brightness_drag, (unsigned)volume_drag);
+                 (unsigned)brightness_drag, (unsigned)volume_muted, (unsigned)volume_drag, (unsigned)pair_drag);
         return false;
     }
     return true;

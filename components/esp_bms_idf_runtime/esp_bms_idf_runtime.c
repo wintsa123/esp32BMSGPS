@@ -145,6 +145,7 @@ static const char *TAG = "bms_idf_runtime";
 #define BLE_MEDIA_HID_WORKER_STACK 2048U
 #define BLE_MEDIA_HID_WORKER_PRIORITY 4U
 #define BLE_MEDIA_HID_REPORT_RELEASE_DELAY_MS 30U
+#define BLE_MEDIA_HID_VOLUME_STEPS 8
 #define BLE_HOST_MIN_INTERNAL_FREE_BYTES (40U * 1024U)
 #define BLE_API_REQUEST_MAX_LEN 512U
 #define BLE_API_FRAGMENT_START 0x01U
@@ -238,6 +239,7 @@ static uint8_t s_bms_scan_name_cache_next;
 
 #if ESP_BMS_FEATURE_BLE
 typedef struct {
+    uint32_t session;
     uint16_t conn_handle;
     uint16_t length;
     bool music;
@@ -256,10 +258,34 @@ static const ble_uuid128_t BLE_API_RESPONSE_UUID = BLE_UUID128_INIT(
 static QueueHandle_t s_ble_api_request_queue;
 static uint16_t s_ble_api_response_handle;
 static uint16_t s_ble_api_subscribed_conn = 0xFFFFU;
+static uint32_t s_ble_api_session;
+static uint32_t s_ble_api_session_sequence;
 static uint16_t s_ble_api_fragment_conn = 0xFFFFU;
 static size_t s_ble_api_fragment_len;
 static bool s_ble_api_fragment_music;
 static char s_ble_api_fragment[BLE_API_REQUEST_MAX_LEN + 1U];
+
+/* NimBLE 主机回调更新会话编号，以识别连接句柄重用前排队的旧请求。 */
+static void runtime_ble_api_set_session(uint16_t conn_handle)
+{
+    if (conn_handle == s_ble_api_subscribed_conn) return;
+    __atomic_store_n(&s_ble_api_session, 0U, __ATOMIC_RELEASE);
+    uint32_t session = 0;
+    if (conn_handle != 0xFFFFU) {
+        if (++s_ble_api_session_sequence == 0) ++s_ble_api_session_sequence;
+        session = s_ble_api_session_sequence;
+    }
+    s_ble_api_subscribed_conn = conn_handle;
+    s_ble_api_fragment_conn = 0xFFFFU;
+    s_ble_api_fragment_len = 0U;
+    esp_bms_lvgl_ui_companion_ble_session(session);
+    if (session) __atomic_store_n(&s_ble_api_session, session, __ATOMIC_RELEASE);
+}
+
+static bool runtime_ble_api_session_is_current(uint32_t session)
+{
+    return session != 0 && session == __atomic_load_n(&s_ble_api_session, __ATOMIC_ACQUIRE);
+}
 
 static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg);
 static esp_err_t runtime_bluetooth_start_advertising_now(esp_bms_idf_runtime_t *runtime);
@@ -386,6 +412,14 @@ static const ble_uuid16_t BLE_MEDIA_HID_EXTERNAL_REPORT_REFERENCE_UUID =
 static const ble_uuid16_t BLE_MEDIA_HID_REPORT_REFERENCE_UUID =
     BLE_UUID16_INIT(BLE_MEDIA_HID_REPORT_REFERENCE_UUID16);
 static uint16_t s_ble_media_hid_input_report_handle;
+static uint32_t s_ble_media_hid_generation;
+
+typedef struct {
+    uint32_t generation;
+    esp_bms_ble_media_hid_usage_t usage;
+    uint8_t volume_target;
+    bool set_volume;
+} runtime_ble_media_hid_request_t;
 
 static const uint8_t BLE_MEDIA_HID_INFORMATION[] = { 0x11U, 0x01U, 0x00U, 0x03U };
 static const uint8_t BLE_MEDIA_HID_REPORT_MAP[] = {
@@ -425,6 +459,7 @@ static void runtime_ble_media_hid_snapshot_clear(esp_bms_idf_runtime_t *runtime)
     runtime->ble_media_hid_input_report_subscribed = false;
     runtime->snapshot.ble_media_hid_connected = false;
     runtime->snapshot.ble_media_hid_suspended = false;
+    __atomic_add_fetch(&s_ble_media_hid_generation, 1U, __ATOMIC_RELEASE);
 }
 
 static int runtime_ble_media_hid_append(struct ble_gatt_access_ctxt *ctxt,
@@ -738,24 +773,27 @@ static esp_err_t runtime_ble_media_hid_register_gatt(void)
     return ESP_OK;
 }
 
+static bool runtime_ble_media_hid_ready(esp_bms_idf_runtime_t *runtime, uint16_t conn_handle)
+{
+    return RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) && runtime->ble_media_hid_input_report_subscribed &&
+           !runtime->snapshot.ble_media_hid_suspended &&
+           runtime_ble_media_hid_connection_is_encrypted(runtime, conn_handle);
+}
+
 static bool runtime_ble_media_hid_send_report(
-    esp_bms_idf_runtime_t *runtime,
+    esp_bms_idf_runtime_t *runtime, uint32_t generation,
     const uint8_t report[ESP_BMS_BLE_MEDIA_HID_REPORT_LEN])
 {
-    if (!runtime_ble_media_hid_connection_is_encrypted(runtime, runtime->bluetooth_conn_handle) ||
-        !RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) ||
-        !report ||
-        !runtime->ble_media_hid_input_report_subscribed ||
-        runtime->snapshot.ble_media_hid_suspended || s_ble_media_hid_input_report_handle == 0U) {
+    const uint16_t conn_handle = runtime->bluetooth_conn_handle;
+    if (generation != __atomic_load_n(&s_ble_media_hid_generation, __ATOMIC_ACQUIRE) ||
+        !runtime_ble_media_hid_ready(runtime, conn_handle) || s_ble_media_hid_input_report_handle == 0U) {
         return false;
     }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(report, ESP_BMS_BLE_MEDIA_HID_REPORT_LEN);
     if (!om) {
         return false;
     }
-    const int rc = ble_gatts_notify_custom(runtime->bluetooth_conn_handle,
-                                           s_ble_media_hid_input_report_handle,
-                                           om);
+    const int rc = ble_gatts_notify_custom(conn_handle, s_ble_media_hid_input_report_handle, om);
     if (rc != 0) {
         ESP_LOGW(TAG, "[hid] report notify failed: rc=%d", rc);
         return false;
@@ -763,34 +801,64 @@ static bool runtime_ble_media_hid_send_report(
     return true;
 }
 
+static int runtime_ble_media_hid_volume_step(uint8_t percent)
+{
+    return (percent * BLE_MEDIA_HID_VOLUME_STEPS + 50) / 100;
+}
+
 static void runtime_ble_media_hid_worker(void *arg)
 {
     esp_bms_idf_runtime_t *runtime = arg;
-    esp_bms_ble_media_hid_usage_t usage;
-    while (xQueueReceive(runtime->ble_media_hid_usage_queue, &usage, portMAX_DELAY) == pdTRUE) {
-        uint8_t report[ESP_BMS_BLE_MEDIA_HID_REPORT_LEN] = { 0 };
-        if (!esp_bms_ble_media_hid_report_from_usage(usage, report) ||
-            !runtime_ble_media_hid_send_report(runtime, report)) {
-            continue;
+    runtime_ble_media_hid_request_t request;
+    uint32_t generation = 0;
+    int volume_step = runtime_ble_media_hid_volume_step(ESP_BMS_LVGL_PHONE_VOLUME_HID_REFERENCE_PERCENT);
+    while (xQueueReceive(runtime->ble_media_hid_usage_queue, &request, portMAX_DELAY) == pdTRUE) {
+        if (request.generation != __atomic_load_n(&s_ble_media_hid_generation, __ATOMIC_ACQUIRE)) continue;
+        if (request.generation != generation) {
+            generation = request.generation;
+            volume_step = runtime_ble_media_hid_volume_step(ESP_BMS_LVGL_PHONE_VOLUME_HID_REFERENCE_PERCENT);
         }
-        vTaskDelay(pdMS_TO_TICKS(BLE_MEDIA_HID_REPORT_RELEASE_DELAY_MS));
-        const uint8_t release[ESP_BMS_BLE_MEDIA_HID_REPORT_LEN] = { 0 };
-        (void)runtime_ble_media_hid_send_report(runtime, release);
+        esp_bms_ble_media_hid_usage_t usage = request.usage;
+        int count = 1;
+        int direction = 0;
+        if (request.set_volume) {
+            /* HID 只发送增减键。步进位置用于计算相对补偿。 */
+            const int delta = runtime_ble_media_hid_volume_step(request.volume_target) - volume_step;
+            if (!delta) continue;
+            direction = delta > 0 ? 1 : -1;
+            count = delta * direction;
+            usage = direction > 0 ? ESP_BMS_BLE_MEDIA_HID_USAGE_VOLUME_INCREMENT :
+                                    ESP_BMS_BLE_MEDIA_HID_USAGE_VOLUME_DECREMENT;
+        }
+        uint8_t report[ESP_BMS_BLE_MEDIA_HID_REPORT_LEN];
+        if (!esp_bms_ble_media_hid_report_from_usage(usage, report)) continue;
+        const uint8_t release[ESP_BMS_BLE_MEDIA_HID_REPORT_LEN] = {0};
+        for (int i = 0; i < count; ++i) {
+            if (!runtime_ble_media_hid_send_report(runtime, generation, report)) break;
+            volume_step += direction;
+            vTaskDelay(pdMS_TO_TICKS(BLE_MEDIA_HID_REPORT_RELEASE_DELAY_MS));
+            if (!runtime_ble_media_hid_send_report(runtime, generation, release)) break;
+            if (i + 1 < count) vTaskDelay(pdMS_TO_TICKS(BLE_MEDIA_HID_REPORT_RELEASE_DELAY_MS));
+        }
     }
     vTaskDelete(NULL);
+}
+
+static bool runtime_ble_media_hid_enqueue_request(esp_bms_idf_runtime_t *runtime,
+                                                 runtime_ble_media_hid_request_t request)
+{
+    request.generation = __atomic_load_n(&s_ble_media_hid_generation, __ATOMIC_ACQUIRE);
+    return runtime && runtime->ble_media_hid_usage_queue &&
+           runtime_ble_media_hid_ready(runtime, runtime->bluetooth_conn_handle) &&
+           (!request.set_volume || uxQueueSpacesAvailable(runtime->ble_media_hid_usage_queue) >=
+                                   BLE_MEDIA_HID_USAGE_QUEUE_LEN - 1U) &&
+           xQueueSend(runtime->ble_media_hid_usage_queue, &request, 0U) == pdPASS;
 }
 
 static bool runtime_ble_media_hid_enqueue(esp_bms_idf_runtime_t *runtime,
                                           esp_bms_ble_media_hid_usage_t usage)
 {
-    uint8_t report[ESP_BMS_BLE_MEDIA_HID_REPORT_LEN] = { 0 };
-    return runtime && runtime->ble_media_hid_usage_queue &&
-           esp_bms_ble_media_hid_report_from_usage(usage, report) &&
-           runtime_ble_media_hid_connection_is_encrypted(runtime, runtime->bluetooth_conn_handle) &&
-           RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) &&
-           runtime->ble_media_hid_input_report_subscribed &&
-           !runtime->snapshot.ble_media_hid_suspended &&
-           xQueueSend(runtime->ble_media_hid_usage_queue, &usage, 0U) == pdPASS;
+    return runtime_ble_media_hid_enqueue_request(runtime, (runtime_ble_media_hid_request_t){.usage = usage});
 }
 #endif
 
@@ -4594,6 +4662,8 @@ static int runtime_ble_api_access(uint16_t conn_handle,
         return 0;
     }
     runtime_ble_api_request_t request = {
+        .session = conn_handle == s_ble_api_subscribed_conn ?
+            __atomic_load_n(&s_ble_api_session, __ATOMIC_ACQUIRE) : 0U,
         .conn_handle = conn_handle, .length = s_ble_api_fragment_len, .music = music,
     };
     memcpy(request.json, s_ble_api_fragment, s_ble_api_fragment_len);
@@ -4647,11 +4717,12 @@ static esp_err_t runtime_ble_api_register_gatt(void)
     return rc == 0 ? ESP_OK : ESP_FAIL;
 }
 
-static bool runtime_ble_api_notify_json(uint16_t conn_handle, const char *json)
+static bool runtime_ble_api_notify_json(const runtime_ble_api_request_t *request, const char *json)
 {
-    if (!json || conn_handle != s_ble_api_subscribed_conn) {
+    if (!json || !runtime_ble_api_session_is_current(request->session)) {
         return false;
     }
+    const uint16_t conn_handle = request->conn_handle;
     const size_t json_len = strlen(json);
     const size_t payload_max = (size_t)(ble_att_mtu(conn_handle) > 4U
                                             ? ble_att_mtu(conn_handle) - 4U
@@ -4667,6 +4738,7 @@ static bool runtime_ble_api_notify_json(uint16_t conn_handle, const char *json)
         memcpy(chunk + 1U, json + offset, payload_len);
         int rc = BLE_HS_ENOMEM;
         for (unsigned retry = 0U; retry < BLE_API_NOTIFY_RETRY_COUNT && rc != 0; retry++) {
+            if (!runtime_ble_api_session_is_current(request->session)) return false;
             struct os_mbuf *om = ble_hs_mbuf_from_flat(chunk, payload_len + 1U);
             if (!om) {
                 rc = BLE_HS_ENOMEM;
@@ -4849,11 +4921,11 @@ static bool runtime_ble_api_response(esp_bms_idf_runtime_t *runtime,
                        runtime_json_get_string(request->json, "path", path, sizeof(path), &path_found);
     if (valid && version_found && version == 1U && id_found && method_found && path_found) {
         if (strcmp(method, "GET") == 0 && strcmp(path, "/api/companion") == 0) {
-            status = runtime_companion_info(body, sizeof(body), false) ? 200 : 503;
+            status = runtime_companion_info(body, sizeof(body), request->session) ? 200 : 503;
         } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/companion") == 0) {
             if (runtime_json_get_object(request->json, "body", config, sizeof(config), &body_found) && body_found) {
                 char hex[2U * COMPANION_CHUNK_BYTES + 1U];
-                status = runtime_companion_post(config, hex, sizeof(hex));
+                status = runtime_companion_post(config, hex, sizeof(hex), request->session);
             }
         } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/status") == 0) {
             status = runtime_status_json(runtime, body, sizeof(body)) ? 200 : 500;
@@ -4929,9 +5001,10 @@ static void runtime_ble_api_worker(void *param)
         if (xQueueReceive(s_ble_api_request_queue, &request, portMAX_DELAY) != pdTRUE) {
             continue;
         }
+        if (!runtime_ble_api_session_is_current(request.session)) continue;
         const bool ready = request.music ? runtime_ble_music_response(&request, response, sizeof(response))
                                          : runtime_ble_api_response(runtime, &request, response, sizeof(response));
-        if (!ready || !runtime_ble_api_notify_json(request.conn_handle, response)) {
+        if (!ready || !runtime_ble_api_notify_json(&request, response)) {
             ESP_LOGW(TAG, "[ble-api] request failed or client disconnected");
         }
     }
@@ -5668,7 +5741,7 @@ esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
     if (runtime_http_uri_is(req->uri, "/api/companion")) {
         if (req->method == HTTP_GET) {
             char json[256];
-            if (!runtime_companion_info(json, sizeof(json), true)) return runtime_http_send_text(req, "503 Service Unavailable", "display busy");
+            if (!runtime_companion_info(json, sizeof(json), 0U)) return runtime_http_send_text(req, "503 Service Unavailable", "display busy");
             return runtime_http_send_json(req, json);
         }
         if (req->method == HTTP_POST) {
@@ -5682,7 +5755,7 @@ esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
             if (!body) return runtime_http_send_text(req, "503 Service Unavailable", "out of memory");
             int status = 400;
             if (runtime_http_read_body(req, body, body_size) == ESP_OK) {
-                status = runtime_companion_post(body, body + body_size, hex_size);
+                status = runtime_companion_post(body, body + body_size, hex_size, 0U);
             }
             free(body);
             return runtime_http_send_text(req, status == 204 ? "204 No Content" : status == 503 ? "503 Service Unavailable" : "400 Bad Request", "");
@@ -6315,9 +6388,7 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
 #endif
     case BLE_GAP_EVENT_DISCONNECT:
         if (event->disconnect.conn.conn_handle == s_ble_api_subscribed_conn) {
-            s_ble_api_subscribed_conn = 0xFFFFU;
-            s_ble_api_fragment_conn = 0xFFFFU;
-            s_ble_api_fragment_len = 0U;
+            runtime_ble_api_set_session(0xFFFFU);
         }
         if (event->disconnect.conn.conn_handle == runtime->bluetooth_conn_handle) {
             const bool start_bms_scan = RUNTIME_FLAG(runtime, BMS_SCAN_REQUESTED);
@@ -6406,10 +6477,9 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
         }
         return 0;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (event->subscribe.attr_handle == s_ble_api_response_handle) {
-            s_ble_api_subscribed_conn = event->subscribe.cur_notify != 0
-                                            ? event->subscribe.conn_handle
-                                            : 0xFFFFU;
+        if (event->subscribe.attr_handle == s_ble_api_response_handle &&
+            event->subscribe.conn_handle == runtime->bluetooth_conn_handle) {
+            runtime_ble_api_set_session(event->subscribe.cur_notify ? event->subscribe.conn_handle : 0xFFFFU);
             ESP_LOGI(TAG, "[ble-api] response notifications %s",
                      s_ble_api_subscribed_conn != 0xFFFFU ? "enabled" : "disabled");
         }
@@ -6555,6 +6625,7 @@ static esp_err_t runtime_bluetooth_start_advertising_now(esp_bms_idf_runtime_t *
 
 static void runtime_ble_host_on_reset(int reason)
 {
+    runtime_ble_api_set_session(0xFFFFU);
     esp_bms_idf_runtime_t *runtime = s_ble_host_runtime;
     if (runtime) {
         RUNTIME_SET_FLAG(runtime, BLE_HOST_SYNCED, false);
@@ -6678,7 +6749,7 @@ static esp_err_t runtime_init_ble_host(esp_bms_idf_runtime_t *runtime)
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
     if (!runtime->ble_media_hid_usage_queue) {
         runtime->ble_media_hid_usage_queue =
-            xQueueCreate(BLE_MEDIA_HID_USAGE_QUEUE_LEN, sizeof(esp_bms_ble_media_hid_usage_t));
+            xQueueCreate(BLE_MEDIA_HID_USAGE_QUEUE_LEN, sizeof(runtime_ble_media_hid_request_t));
         hid_queue_created = true;
     }
     if (!runtime->ble_media_hid_usage_queue) {
@@ -7369,6 +7440,7 @@ static bool runtime_action_feature_enabled(esp_bms_lvgl_action_t action)
     case ESP_BMS_LVGL_ACTION_PHONE_MEDIA_NEXT:
     case ESP_BMS_LVGL_ACTION_PHONE_MEDIA_VOLUME_DOWN:
     case ESP_BMS_LVGL_ACTION_PHONE_MEDIA_VOLUME_UP:
+    case ESP_BMS_LVGL_ACTION_SET_PHONE_VOLUME:
         return ESP_BMS_FEATURE_BLE_MEDIA_HID;
     case ESP_BMS_LVGL_ACTION_MEDIA_PLAY_PAUSE:
         return ESP_BMS_FEATURE_BLE_MEDIA_HID;
@@ -7724,6 +7796,17 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
 #else
         return false;
 #endif
+    case ESP_BMS_LVGL_ACTION_SET_PHONE_VOLUME:
+#if ESP_BMS_FEATURE_BLE_MEDIA_HID && ESP_BMS_FEATURE_BLE
+        if (!ACTION_EVENT_FLAG(event, COMMITTED) || !ACTION_EVENT_FLAG(event, VOLUME_PERCENT_VALID) ||
+            event->volume_percent > 100U) return false;
+        return runtime_ble_media_hid_enqueue_request(runtime, (runtime_ble_media_hid_request_t){
+            .volume_target = event->volume_percent,
+            .set_volume = true,
+        });
+#else
+        return false;
+#endif
     case ESP_BMS_LVGL_ACTION_MEDIA_PLAY_PAUSE:
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID && ESP_BMS_FEATURE_BLE
         return runtime_ble_media_hid_enqueue(runtime, ESP_BMS_BLE_MEDIA_HID_USAGE_PLAY_PAUSE);
@@ -7831,6 +7914,8 @@ const char *esp_bms_idf_runtime_action_name(esp_bms_lvgl_action_t action)
         return "phone-media-volume-down";
     case ESP_BMS_LVGL_ACTION_PHONE_MEDIA_VOLUME_UP:
         return "phone-media-volume-up";
+    case ESP_BMS_LVGL_ACTION_SET_PHONE_VOLUME:
+        return "set-phone-volume";
     case ESP_BMS_LVGL_ACTION_MEDIA_PLAY_PAUSE:
         return "media-play-pause";
     case ESP_BMS_LVGL_ACTION_ROTATE_DISPLAY:

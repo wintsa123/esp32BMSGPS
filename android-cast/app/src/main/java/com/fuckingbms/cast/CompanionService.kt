@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioManager
 import android.os.*
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -29,6 +30,7 @@ class CompanionService : Service(), LocationListener {
     private var wifiHost: String? = null
     private var wifiTransport: DeviceTransport? = null
     private var verifiedTransport: DeviceTransport? = null
+    private var phoneVolumeLink: DeviceBleStatus? = null
     private var retryWifiAt = 0L
     private var width = 0; private var height = 0; private var musicHeight = 0
     private var httpChunkBytes = CompanionFrame.DEFAULT_CHUNK_BYTES
@@ -52,6 +54,24 @@ class CompanionService : Service(), LocationListener {
     private var location: Location? = null
     private val prefs by lazy { getSharedPreferences("companion",MODE_PRIVATE) }
     private val locations by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
+    private val audioManager by lazy { getSystemService(AudioManager::class.java) }
+    private val phoneVolume = CompanionPhoneVolume(
+        read = {
+            audioManager?.let { audio ->
+                CompanionPhoneVolume.Steps(
+                    audio.getStreamMinVolume(AudioManager.STREAM_MUSIC),
+                    audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+                    audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                )
+            }
+        },
+        write = { index ->
+            audioManager?.let { audio ->
+                if (!audio.isVolumeFixed) audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+            }
+        },
+        onAudioError = { error -> android.util.Log.d("CompanionSync", "读取或调整媒体音量失败", error) },
+    )
 
     override fun onCreate() {
         super.onCreate(); active = this
@@ -154,11 +174,14 @@ class CompanionService : Service(), LocationListener {
                 val refresh = refreshDevice.getAndSet(false)
                 if (it !== verifiedTransport || refresh) {
                     verifiedTransport = null
+                    phoneVolumeLink = null
+                    phoneVolume.reset()
                     automaticMusic.reset()
                     sentMusicRows = null; musicCleared = false
                     lastInfo = 0; lastPing = 0; lastFrame = 0
                 }
                 if (lastInfo == 0L || now-lastInfo >= 1200) pollDevice(it)
+                else reportPhoneVolume(it)
                 verifiedTransport = it
                 true
             } catch (error: Exception) {
@@ -295,29 +318,50 @@ class CompanionService : Service(), LocationListener {
         android.util.Log.d("CompanionSync", "${if (transport === ble) "BLE" else "Wi-Fi"} sync interrupted: ${error.message}")
     }
 
+    private fun phoneVolumeEnabled(transport: DeviceTransport): Boolean =
+        transport === ble && running && phoneVolumeLink === ble.status
+
+    private fun reportPhoneVolume(transport: DeviceTransport, force: Boolean = false) {
+        if (phoneVolumeEnabled(transport)) phoneVolume.report(transport, SystemClock.elapsedRealtime(), force)
+    }
+
     private fun pollDevice(transport: DeviceTransport) {
+        val bleLink = ble.status.takeIf { transport === ble && it.state == DeviceBleState.CONNECTED }
         val info = JSONObject(transport.request("GET","/api/companion",null))
         require(info.optInt("version") == 1 && info.optString("encoding") == "rle4")
         val w = info.getInt("width"); val h = info.getInt("height")
         require(w in 2..480 && w%2 == 0 && h in 1..480 && w*h <= 153600)
         val bootId=info.optLong("boot_id")
+        // BLE 会话对象会复用，能力和上报记录随当前连接状态重置。
+        val volumeLink = bleLink?.takeIf { it === ble.status && info.opt("phone_volume") == true }
+        if (volumeLink !== phoneVolumeLink || bootId != displayBootId) phoneVolume.reset()
+        phoneVolumeLink = volumeLink
         val actionId=info.optLong("action_id",0)
-        if (actionId != 0L) {
+        val action = info.optInt("action")
+        val volumeAction = actionId != 0L && action == 6
+        if (actionId != 0L && (!volumeAction || phoneVolumeEnabled(transport))) {
             val token="$bootId:$actionId"
             if (prefs.getString("last_action","") != token) {
                 check(prefs.edit().putString("last_action",token).commit())
-                when (info.optInt("action")) {
+                when (action) {
                     1, 3 -> {
                         panelSkips++
-                        CompanionMusic.control(if (info.optInt("action") == 1) "previous" else "next")
+                        CompanionMusic.control(if (action == 1) "previous" else "next")
                     }
                     2 -> CompanionMusic.control("toggle")
-                    4,5 -> (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).adjustStreamVolume(
-                        android.media.AudioManager.STREAM_MUSIC,if (info.optInt("action") == 4) -1 else 1,0)
+                    4,5 -> (getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,if (action == 4) -1 else 1,0)
+                    6 -> if (phoneVolumeEnabled(transport)) {
+                        val percent = info.optInt("action_value", -1)
+                        if (percent in 0..100) phoneVolume.apply(percent)
+                    }
                 }
             }
-            transport.request("POST","/api/companion",JSONObject().put("op","ack").put("slot",0).put("frame",actionId))
+            if (!volumeAction || phoneVolumeEnabled(transport)) {
+                transport.request("POST","/api/companion",JSONObject().put("op","ack").put("slot",0).put("frame",actionId))
+            }
         }
+        reportPhoneVolume(transport, force = volumeAction)
         val slot=info.optInt("page",-1)
         val frameHeight=info.getInt("music_height").coerceIn(1,h)
         if (bootId != displayBootId) automaticMusic.reset()

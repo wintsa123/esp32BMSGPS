@@ -60,9 +60,7 @@ LV_FONT_DECLARE(settings_zh_18);
 #define QUICK_PANEL_GRID_COLS 4
 #define QUICK_PANEL_GRID_ROWS 2
 #define QUICK_PANEL_GRID_SLOT_COUNT (QUICK_PANEL_GRID_COLS * QUICK_PANEL_GRID_ROWS)
-#define QUICK_PANEL_LEVEL_COUNT \
-    (CONFIG_ESP_BMS_LVGL_BRIDGE_BACKLIGHT_DIMMING + ESP_BMS_FEATURE_AUDIO)
-#define QUICK_PANEL_CONTROL_COUNT (QUICK_PANEL_BUTTON_COUNT + QUICK_PANEL_LEVEL_COUNT)
+#define QUICK_PANEL_CONTROL_COUNT (QUICK_PANEL_BUTTON_COUNT + 1)
 #define QUICK_EDIT_BUTTON_SIZE 28
 #define QUICK_EDIT_BUTTON_SIZE_S3 36
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
@@ -236,8 +234,7 @@ typedef enum {
 
 typedef enum {
     QUICK_DRAG_TARGET_NONE = 0,
-    QUICK_DRAG_TARGET_BRIGHTNESS,
-    QUICK_DRAG_TARGET_VOLUME,
+    QUICK_DRAG_TARGET_LEVELS,
     QUICK_DRAG_TARGET_ITEM,
 } quick_drag_target_kind_t;
 
@@ -270,9 +267,7 @@ typedef struct {
 
 typedef struct {
     bool valid;
-    bool tools_vertical;
-    quick_tile_rect_t brightness;
-    quick_tile_rect_t volume;
+    quick_tile_rect_t levels;
     quick_tile_rect_t items[QUICK_PANEL_BUTTON_COUNT];
 } quick_panel_layout_t;
 
@@ -497,6 +492,8 @@ typedef struct {
     lv_obj_t *quick_volume_track;
     lv_obj_t *quick_volume_fill;
     lv_obj_t *quick_volume_tile;
+    lv_obj_t *quick_level_group;
+    lv_obj_t *quick_volume_icon;
     lv_obj_t *quick_level_drag_tile;
     lv_obj_t *quick_level_overlay;
     lv_obj_t *quick_level_overlay_value;
@@ -712,6 +709,9 @@ typedef struct {
     uint8_t quick_level_position;
     uint8_t quick_brightness_percent;
     uint8_t quick_volume_percent;
+    uint8_t quick_phone_volume_percent;
+    bool quick_phone_volume_enabled;
+    bool quick_brightness_preview;
     uint8_t quick_rotate_toast_remaining_s;
     uint8_t boot_animation_style;
     esp_bms_speed_unit_t boot_speed_unit;
@@ -726,6 +726,7 @@ typedef struct {
 typedef enum {
     QUICK_LEVEL_BRIGHTNESS = 0,
     QUICK_LEVEL_VOLUME = 1,
+    QUICK_LEVEL_PHONE_VOLUME = 2,
 } quick_level_kind_t;
 typedef enum {
     QUICK_LEVEL_POSITION_MIDDLE = 0,
@@ -1005,7 +1006,9 @@ lv_obj_t *quick_panel_tile(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, in
 void update_quick_item_colors(const esp_bms_dashboard_snapshot_t *snapshot);
 void quick_level_overlay_hide(void);
 void quick_level_event_cb(lv_event_t *event);
-lv_obj_t *quick_level_tile(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h, quick_level_kind_t kind, uint8_t value);
+void quick_level_group_create(lv_obj_t *parent, const quick_tile_rect_t *rect);
+bool companion_phone_volume_get(uint8_t *percent);
+bool companion_phone_volume_set(uint8_t percent);
 void quick_level_overlay_create(lv_obj_t *parent);
 void quick_toast_create(lv_obj_t *parent);
 
