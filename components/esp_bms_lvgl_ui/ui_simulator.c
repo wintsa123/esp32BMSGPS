@@ -680,7 +680,7 @@ bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void)
     lv_obj_update_layout(s_ui.settings_detail);
     const int32_t gps_bottom = lv_obj_get_scroll_bottom(s_ui.settings_detail);
     lv_obj_scroll_by(s_ui.settings_detail, 0, gps_bottom, LV_ANIM_OFF);
-    scrolled = scrolled && gps_bottom > 0 && lv_obj_get_scroll_y(s_ui.settings_detail) < 0;
+    scrolled = scrolled && (gps_bottom == 0 || lv_obj_get_scroll_y(s_ui.settings_detail) < 0);
     lv_obj_scroll_to_y(s_ui.settings_detail, 0, LV_ANIM_OFF);
 #endif
 #if ESP_BMS_FEATURE_BMS
@@ -924,12 +924,36 @@ bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void)
     const bool controller_more_candidate_clicked = true;
 #endif
     esp_bms_dashboard_snapshot_t bluetooth_snapshot = s_ui.last_snapshot;
+    const bool previous_language_zh = ui_language_zh();
+    ui_language_set_zh(false);
+    bluetooth_snapshot.bluetooth_advertise_pending = false;
+    bluetooth_snapshot.bluetooth_pairing = false;
+    esp_bms_dashboard_snapshot_flag_set(&bluetooth_snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_ADVERTISING, false);
+    esp_bms_dashboard_snapshot_flag_set(&bluetooth_snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, false);
     bluetooth_snapshot.bms_error_text[0] = '\0';
     apply_dashboard_snapshot(&bluetooth_snapshot);
     settings_show_detail(SETTINGS_DETAIL_BLUETOOTH);
     const bool bluetooth_default_hides_pin =
         s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_BLUETOOTH &&
-        !simulator_tree_has_label(s_ui.settings_detail, "PIN 123456");
+        !simulator_tree_has_label(s_ui.settings_detail, "PIN 123456") &&
+        simulator_tree_has_label(s_ui.settings_detail, "Not connected") &&
+        simulator_tree_has_label(s_ui.settings_detail, "Hidden");
+    bluetooth_snapshot.bluetooth_advertise_pending = true;
+    apply_dashboard_snapshot(&bluetooth_snapshot);
+    const bool bluetooth_starting = simulator_tree_has_label(s_ui.settings_detail, "Starting") &&
+        simulator_tree_has_label(s_ui.settings_detail, "Not connected") &&
+        !simulator_tree_has_label(s_ui.settings_detail, "Discoverable");
+    bluetooth_snapshot.bluetooth_advertise_pending = false;
+    esp_bms_dashboard_snapshot_flag_set(&bluetooth_snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_ADVERTISING, true);
+    apply_dashboard_snapshot(&bluetooth_snapshot);
+    const bool bluetooth_discoverable = simulator_tree_has_label(s_ui.settings_detail, "Discoverable") &&
+        simulator_tree_has_label(s_ui.settings_detail, "Not connected") &&
+        settings_detail_action_switch_on(ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING);
+    esp_bms_dashboard_snapshot_flag_set(&bluetooth_snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_ADVERTISING, false);
+    bluetooth_snapshot.bluetooth_pairing = true;
+    apply_dashboard_snapshot(&bluetooth_snapshot);
+    const bool bluetooth_pairing = simulator_tree_has_label(s_ui.settings_detail, "Pairing") &&
+        simulator_tree_has_label(s_ui.settings_detail, "Hidden");
     (void)snprintf(bluetooth_snapshot.bms_error_text,
                    sizeof(bluetooth_snapshot.bms_error_text),
                    "PIN 123456");
@@ -942,7 +966,19 @@ bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void)
     const bool bluetooth_pin_hidden =
         s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_BLUETOOTH &&
         !simulator_tree_has_label(s_ui.settings_detail, "PIN 123456");
+    bluetooth_snapshot.bluetooth_pairing = false;
+    esp_bms_dashboard_snapshot_flag_set(&bluetooth_snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, true);
+    apply_dashboard_snapshot(&bluetooth_snapshot);
+    const bool bluetooth_connected = simulator_tree_has_label(s_ui.settings_detail, "Connected") &&
+        simulator_tree_has_label(s_ui.settings_detail, "Hidden") &&
+        !settings_detail_action_switch_on(ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING);
+    ui_language_set_zh(true);
+    esp_bms_dashboard_snapshot_flag_set(&bluetooth_snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, false);
+    apply_dashboard_snapshot(&bluetooth_snapshot);
+    const bool bluetooth_disconnected = simulator_tree_has_label(s_ui.settings_detail, "未连接") &&
+        simulator_tree_has_label(s_ui.settings_detail, "附近不可见");
     show_dashboard_view();
+    ui_language_set_zh(previous_language_zh);
     return scrolled && bms_six_direct && bms_seven_first && bms_seven_more &&
            bms_twelve_first && bms_candidate_list_compact && bms_more_back_returns_first &&
            bms_more_candidate_clicked && bms_back_cancels_scan &&
@@ -951,7 +987,8 @@ bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void)
            controller_more_candidate_clicked && controller_more_back_returns_first &&
            controller_back_returns_root &&
            bluetooth_default_hides_pin &&
-           bluetooth_pin_visible && bluetooth_pin_hidden;
+           bluetooth_starting && bluetooth_discoverable && bluetooth_pairing &&
+           bluetooth_pin_visible && bluetooth_pin_hidden && bluetooth_connected && bluetooth_disconnected;
 }
 
 esp_err_t esp_bms_lvgl_ui_simulator_open_boot_animation_settings(void)

@@ -1513,7 +1513,7 @@ static bool quick_item_active_from_snapshot(const quick_panel_item_t *item,
     }
     switch (item->kind) {
     case QUICK_ITEM_BLUETOOTH:
-        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING);
+        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED);
     case QUICK_ITEM_HOTSPOT:
         return SNAPSHOT_FLAG(snapshot, SETUP_AP_ENABLED) || snapshot->wifi == ESP_BMS_WIFI_SETUP_AP;
     case QUICK_ITEM_ROTATE:

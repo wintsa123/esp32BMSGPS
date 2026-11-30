@@ -165,7 +165,7 @@ bool settings_detail_action_switch_on(esp_bms_lvgl_action_t action)
         return SNAPSHOT_FLAG(snapshot, SETUP_AP_ENABLED) || snapshot->wifi == ESP_BMS_WIFI_SETUP_AP;
     }
     if (action == ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING) {
-        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING);
+        return snapshot->bluetooth_advertise_pending || SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING);
     }
     if (action == ESP_BMS_LVGL_ACTION_TOGGLE_CONTROLLER_CONNECTION) {
         return SNAPSHOT_FLAG(snapshot, CONTROLLER_CONNECTION_ENABLED);

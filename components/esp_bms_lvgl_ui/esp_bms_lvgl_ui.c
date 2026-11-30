@@ -845,7 +845,7 @@ const settings_option_t SETTINGS_OPTIONS[SETTINGS_OPTIONS_COUNT] = {
       QUICK_HOTSPOT_SYMBOL, &wlanJZ },
 #endif
 #if ESP_BMS_FEATURE_BMS || ESP_BMS_FEATURE_CONTROLLER
-    { SETTINGS_DETAIL_BLUETOOTH, "蓝牙", "Bluetooth", "附近可见", "Visible nearby",
+    { SETTINGS_DETAIL_BLUETOOTH, "蓝牙", "Bluetooth", "", "",
       QUICK_BLUETOOTH_SYMBOL, &bluetoothon },
 #endif
 #if ESP_BMS_FEATURE_BMS
@@ -880,9 +880,9 @@ const settings_detail_row_t SETTINGS_HOTSPOT_ROWS[SETTINGS_HOTSPOT_ROWS_COUNT] =
 };
 
 const settings_detail_row_t SETTINGS_BLUETOOTH_ROWS[SETTINGS_BLUETOOTH_ROWS_COUNT] = {
-    { "状态", "Status", "未连接", "Not connected", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_ROOT },
+    { "手机连接", "Phone connection", "未连接", "Not connected", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_ROOT },
     { "名称", "Name", "ESP32 BMS GPS", "ESP32 BMS GPS", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_ROOT },
-    { "可被发现", "Discoverable", "附近可见", "Visible nearby", ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING, SETTINGS_SYSTEM_VIEW_ROOT },
+    { "附近可见", "Visible nearby", "附近不可见", "Hidden", ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING, SETTINGS_SYSTEM_VIEW_ROOT },
 };
 
 const settings_detail_row_t SETTINGS_BMS_ROWS[SETTINGS_BMS_ROWS_COUNT] = {
@@ -1045,6 +1045,8 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     const uint32_t previous_capacity_estimate_mah = s_ui.last_snapshot.bms_capacity_estimate_mah;
     const bool previous_bluetooth_enabled = SNAPSHOT_FLAG(&s_ui.last_snapshot, BLUETOOTH_ENABLED);
     const bool previous_bluetooth_advertising = SNAPSHOT_FLAG(&s_ui.last_snapshot, BLUETOOTH_ADVERTISING);
+    const bool previous_bluetooth_pending = s_ui.last_snapshot.bluetooth_advertise_pending;
+    const bool previous_bluetooth_pairing = s_ui.last_snapshot.bluetooth_pairing;
     const bool previous_bluetooth_connected = SNAPSHOT_FLAG(&s_ui.last_snapshot, BLUETOOTH_CONNECTED);
     const uint8_t previous_bms_scan_candidate_count = s_ui.last_snapshot.bms_scan_candidate_count;
     char previous_bms_info_text[sizeof(s_ui.last_snapshot.bms_info_text)] = { 0 };
@@ -1132,6 +1134,8 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
         (!had_last_snapshot ||
          previous_bluetooth_enabled != SNAPSHOT_FLAG(snapshot, BLUETOOTH_ENABLED) ||
          previous_bluetooth_advertising != SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING) ||
+         previous_bluetooth_pending != snapshot->bluetooth_advertise_pending ||
+         previous_bluetooth_pairing != snapshot->bluetooth_pairing ||
          previous_bluetooth_connected != SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED) ||
          strcmp(previous_bluetooth_name, snapshot->bluetooth_name) != 0 ||
          strcmp(previous_bms_error_text, snapshot->bms_error_text) != 0)) {

@@ -968,14 +968,22 @@ void settings_show_hotspot_detail(void)
 
 static const char *bluetooth_status_text(const esp_bms_dashboard_snapshot_t *snapshot)
 {
-    if (!snapshot) {
-        return ui_t("附近不可见", "Hidden");
-    }
     if (SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED)) {
         return ui_t("已连接", "Connected");
     }
+    if (snapshot->bluetooth_pairing) {
+        return ui_t("配对中", "Pairing");
+    }
+    return ui_t("未连接", "Not connected");
+}
+
+static const char *bluetooth_visibility_text(const esp_bms_dashboard_snapshot_t *snapshot)
+{
     if (SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING)) {
         return ui_t("可被发现", "Discoverable");
+    }
+    if (snapshot->bluetooth_advertise_pending) {
+        return ui_t("正在开启", "Starting");
     }
     return ui_t("附近不可见", "Hidden");
 }
@@ -989,27 +997,33 @@ void settings_show_bluetooth_detail(void)
     const int32_t row_h = s_ui.width < s_ui.height ? SETTINGS_DETAIL_ROW_H_PORTRAIT :
                                                      SETTINGS_DETAIL_ROW_H_LANDSCAPE;
     const int32_t first_y = 12;
-    const bool pin_visible = snapshot && strcmp(snapshot->bms_error_text, "PIN 123456") == 0;
+    const bool pin_visible = strcmp(snapshot->bms_error_text, "PIN 123456") == 0;
+    const char *connection = bluetooth_status_text(snapshot);
+    const char *visibility = bluetooth_visibility_text(snapshot);
+    const bool connection_in_progress = snapshot->bluetooth_pairing ||
+                                        SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED);
 
     const settings_detail_row_t rows[] = {
-        { "状态", "Status", bluetooth_status_text(snapshot), bluetooth_status_text(snapshot),
+        { "手机连接", "Phone connection", connection, connection,
           ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_ROOT },
         { "名称", "Name",
           snapshot->bluetooth_name[0] != '\0' ? snapshot->bluetooth_name : "ESP32 BMS GPS",
           snapshot->bluetooth_name[0] != '\0' ? snapshot->bluetooth_name : "ESP32 BMS GPS",
           ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_ROOT },
-        { "可被发现", "Discoverable", pin_visible ? "PIN 123456" : ui_t("附近可见", "Visible nearby"),
-          pin_visible ? "PIN 123456" : "Visible nearby", ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING,
+        { "附近可见", "Visible nearby", visibility, visibility,
+          connection_in_progress ? ESP_BMS_LVGL_ACTION_NONE : ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING,
           SETTINGS_SYSTEM_VIEW_ROOT },
+        { "配对码", "Pairing code", "PIN 123456", "PIN 123456", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_ROOT },
     };
 
+    const size_t row_count = pin_visible ? ARRAY_SIZE(rows) : ARRAY_SIZE(rows) - 1U;
     lv_obj_t *list_card = settings_list_card(s_ui.settings_detail,
                                              card_x,
                                              first_y,
                                              card_w,
                                              row_h,
-                                             ARRAY_SIZE(rows));
-    for (size_t index = 0; index < ARRAY_SIZE(rows); ++index) {
+                                             row_count);
+    for (size_t index = 0; index < row_count; ++index) {
         settings_detail_row(list_card,
                             0,
                             (int32_t)index * row_h,

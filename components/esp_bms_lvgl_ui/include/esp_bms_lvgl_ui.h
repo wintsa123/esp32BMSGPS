@@ -402,6 +402,8 @@ typedef struct {
     bool average_consumption_valid;
     bool remaining_range_valid;
     bool cast_active;
+    bool bluetooth_advertise_pending;
+    bool bluetooth_pairing;
     bool ble_media_hid_connected;
     bool ble_media_hid_suspended;
     bool language_zh;

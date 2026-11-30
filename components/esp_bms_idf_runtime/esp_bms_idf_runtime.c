@@ -942,17 +942,23 @@ static bool runtime_project_bluetooth_snapshot(esp_bms_idf_runtime_t *runtime)
     }
 
     const bool enabled = true;
-    const bool discoverable = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) ||
-                              RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISING);
+    const bool connected = RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED);
+    const bool pairing = !connected && runtime->bluetooth_conn_handle != 0xFFFFU;
+    const bool advertising = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISING);
+    const bool pending = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) &&
+                         !advertising && !pairing && !connected;
     const bool changed = RUNTIME_SNAPSHOT_FLAG(runtime, BLUETOOTH_ENABLED) != enabled ||
-                         RUNTIME_SNAPSHOT_FLAG(runtime, BLUETOOTH_ADVERTISING) != discoverable ||
-                         RUNTIME_SNAPSHOT_FLAG(runtime, BLUETOOTH_CONNECTED) !=
-                             RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) ||
+                         RUNTIME_SNAPSHOT_FLAG(runtime, BLUETOOTH_ADVERTISING) != advertising ||
+                         RUNTIME_SNAPSHOT_FLAG(runtime, BLUETOOTH_CONNECTED) != connected ||
+                         runtime->snapshot.bluetooth_advertise_pending != pending ||
+                         runtime->snapshot.bluetooth_pairing != pairing ||
                          strcmp(runtime->snapshot.bluetooth_name, runtime->bluetooth_name) != 0;
 
     RUNTIME_SET_SNAPSHOT_FLAG(runtime, BLUETOOTH_ENABLED, enabled);
-    RUNTIME_SET_SNAPSHOT_FLAG(runtime, BLUETOOTH_ADVERTISING, discoverable);
-    RUNTIME_SET_SNAPSHOT_FLAG(runtime, BLUETOOTH_CONNECTED, RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED));
+    RUNTIME_SET_SNAPSHOT_FLAG(runtime, BLUETOOTH_ADVERTISING, advertising);
+    RUNTIME_SET_SNAPSHOT_FLAG(runtime, BLUETOOTH_CONNECTED, connected);
+    runtime->snapshot.bluetooth_advertise_pending = pending;
+    runtime->snapshot.bluetooth_pairing = pairing;
     runtime_copy_snapshot_text(runtime->snapshot.bluetooth_name,
                                sizeof(runtime->snapshot.bluetooth_name),
                                runtime->bluetooth_name);
@@ -7079,10 +7085,6 @@ static esp_err_t runtime_bluetooth_stop_advertising(esp_bms_idf_runtime_t *runti
 
     RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
 #if ESP_BMS_FEATURE_BLE
-    if (runtime->bluetooth_conn_handle != 0xFFFFU) {
-        (void)ble_gap_terminate(runtime->bluetooth_conn_handle,
-                                BLE_ERR_REM_USER_CONN_TERM);
-    }
     if (RUNTIME_FLAG(runtime, BMS_BLE_READY) &&
         RUNTIME_FLAG(runtime, BMS_BLE_SYNCED) &&
         ble_gap_adv_active()) {
@@ -7729,6 +7731,9 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
         return false;
 #endif
     case ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING:
+        if (runtime->bluetooth_conn_handle != 0xFFFFU) {
+            return false;
+        }
         if (RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) ||
             RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISING)) {
             return runtime_bluetooth_stop_advertising(runtime) == ESP_OK;
