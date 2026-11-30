@@ -78,7 +78,7 @@ jobs:
   distribute:
     if: github.repository == 'wintsa123/esp32BMSGPS' && github.ref_type == 'tag'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: android-production
     permissions:
@@ -91,8 +91,14 @@ jobs:
         with:
           name: android-unsigned
           path: build-input
-      - name: Install Android signing tools
-        run: sdkmanager 'build-tools;35.0.0'
+      - name: Verify Android signing tools
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
+          test -x "$tools/apksigner" && test -x "$tools/aapt2"
       - name: Read and validate build metadata
         id: version
         run: |
