@@ -92,9 +92,13 @@ static void quick_layout_make_default(quick_panel_layout_t *layout,
                        quick_tile);
     }
 
+    _Static_assert(QUICK_PANEL_BUTTON_COUNT + 2 <= QUICK_PANEL_GRID_SLOT_COUNT,
+                   "Quick panel needs two slots for the level group");
     layout->levels = slots[0];
+    layout->levels.h = slots[grid_cols].y + slots[grid_cols].h - slots[0].y;
     for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
-        layout->items[index] = slots[index + 1U];
+        const uint32_t slot = index + 1U;
+        layout->items[index] = slots[slot < (uint32_t)grid_cols ? slot : slot + 1U];
     }
 }
 
@@ -267,6 +271,46 @@ static void quick_layout_find_drop_target(quick_panel_layout_t *layout,
     }
 }
 
+static bool quick_layout_move_levels(quick_panel_layout_t *layout, int32_t x, int32_t y)
+{
+    const quick_tile_rect_t current = layout->levels;
+    const int32_t row_pitch = current.h - current.w;
+    const int32_t cols = s_ui.width < s_ui.height ? 2 : QUICK_PANEL_GRID_COLS;
+    const int32_t rows = QUICK_PANEL_GRID_SLOT_COUNT / cols;
+    const int32_t grid_left = (s_ui.width - ((cols - 1) * row_pitch + current.w)) / 2;
+    const int32_t grid_top = (s_ui.height - ((rows - 1) * row_pitch + current.w)) / 2;
+    quick_tile_rect_t target = current;
+    int32_t best_distance = quick_rect_center_distance_sq(&target, x, y);
+
+    // 相邻两行成组。板型裁剪掉部分按钮后，空格也可以接收滑杆。
+    for (int32_t row = 0; row < rows; row += 2) {
+        for (int32_t col = 0; col < cols; ++col) {
+            quick_tile_rect_t candidate = current;
+            candidate.x = grid_left + col * row_pitch;
+            candidate.y = grid_top + row * row_pitch;
+            const int32_t distance = quick_rect_center_distance_sq(&candidate, x, y);
+            if (distance < best_distance) {
+                best_distance = distance;
+                target = candidate;
+            }
+        }
+    }
+    if (target.x == current.x && target.y == current.y) {
+        return false;
+    }
+
+    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+        quick_tile_rect_t *item = &layout->items[index];
+        if (quick_rect_contains_point(&target, item->x, item->y)) {
+            item->x = current.x;
+            item->y += current.y - target.y;
+            quick_obj_animate_to_rect(s_ui.quick_panel_items[index], item);
+        }
+    }
+    layout->levels = target;
+    return true;
+}
+
 static bool quick_layout_update_drag_sort(void)
 {
     if (!s_ui.quick_drag_obj || !UI_FLAG(QUICK_DRAG_MOVED)) {
@@ -283,12 +327,14 @@ static bool quick_layout_update_drag_sort(void)
     // 本次按压事件设置的新坐标尚未经过布局刷新。
     const int32_t center_x = lv_obj_get_style_x(s_ui.quick_drag_obj, LV_PART_MAIN) + lv_obj_get_width(s_ui.quick_drag_obj) / 2;
     const int32_t center_y = lv_obj_get_style_y(s_ui.quick_drag_obj, LV_PART_MAIN) + lv_obj_get_height(s_ui.quick_drag_obj) / 2;
+    if (s_ui.quick_drag_target_kind == QUICK_DRAG_TARGET_LEVELS) {
+        return quick_layout_move_levels(layout, center_x, center_y);
+    }
+
     quick_drag_target_kind_t target_kind = QUICK_DRAG_TARGET_NONE;
     uint8_t target_index = 0;
     quick_layout_find_drop_target(layout, center_x, center_y, &target_kind, &target_index);
-
-    if (target_kind == s_ui.quick_drag_target_kind &&
-        target_index == s_ui.quick_drag_target_index) {
+    if (target_kind != QUICK_DRAG_TARGET_ITEM || target_index == s_ui.quick_drag_target_index) {
         return false;
     }
 
@@ -850,7 +896,6 @@ static void quick_panel_set_brightness_preview(bool active)
     }
     s_ui.quick_brightness_preview = active;
     lv_obj_set_style_bg_opa(s_ui.quick_panel, active ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_ui.quick_level_group, active ? LV_OPA_40 : LV_OPA_COVER, LV_PART_MAIN);
     const lv_opa_t button_opacity = active ? LV_OPA_TRANSP : LV_OPA_COVER;
     lv_obj_set_style_opa(s_ui.quick_edit_button, button_opacity, LV_PART_MAIN);
     for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
@@ -1955,6 +2000,7 @@ static void quick_level_tile(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, 
 void quick_level_group_create(lv_obj_t *parent, const quick_tile_rect_t *rect)
 {
     lv_obj_t *group = panel(parent, rect->x, rect->y, rect->w, rect->h, COLOR_PANEL_ALT);
+    lv_obj_set_style_bg_opa(group, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_radius(group, quick_control_corner_radius(rect->w, rect->h), LV_PART_MAIN);
     lv_obj_set_style_pad_all(group, 0, LV_PART_MAIN);
     s_ui.quick_level_group = group;

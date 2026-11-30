@@ -588,39 +588,203 @@ static bool simulator_quick_level_drag(lv_indev_t *indev, lv_obj_t *track,
            UI_FLAG(QUICK_PANEL_OPEN);
 }
 
+static bool simulator_quick_rect_matches(lv_obj_t *obj, const quick_tile_rect_t *rect,
+                                         const quick_tile_rect_t *expected)
+{
+    return rect->x == expected->x && rect->y == expected->y &&
+           rect->w == expected->w && rect->h == expected->h &&
+           lv_obj_get_x(obj) == rect->x && lv_obj_get_y(obj) == rect->y &&
+           lv_obj_get_width(obj) == rect->w && lv_obj_get_height(obj) == rect->h;
+}
+
+static bool simulator_quick_layout_matches(const quick_panel_layout_t *layout,
+                                           const quick_panel_layout_t *expected)
+{
+    if (!simulator_quick_rect_matches(s_ui.quick_level_group, &layout->levels, &expected->levels) ||
+        lv_obj_get_style_bg_opa(s_ui.quick_level_group, LV_PART_MAIN) != LV_OPA_TRANSP ||
+        lv_obj_get_parent(s_ui.quick_volume_tile) != s_ui.quick_level_group ||
+        (s_ui.quick_brightness_tile && lv_obj_get_parent(s_ui.quick_brightness_tile) != s_ui.quick_level_group)) {
+        return false;
+    }
+    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+        if (!simulator_quick_rect_matches(s_ui.quick_panel_items[index], &layout->items[index],
+                                          &expected->items[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void simulator_quick_apply_layout(const quick_panel_layout_t *layout)
+{
+    lv_anim_delete(s_ui.quick_level_group, NULL);
+    lv_obj_set_pos(s_ui.quick_level_group, layout->levels.x, layout->levels.y);
+    lv_obj_set_size(s_ui.quick_level_group, layout->levels.w, layout->levels.h);
+    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+        const quick_tile_rect_t *item = &layout->items[index];
+        lv_obj_t *tile = s_ui.quick_panel_items[index];
+        lv_anim_delete(tile, NULL);
+        lv_obj_set_pos(tile, item->x, item->y);
+        lv_obj_set_size(tile, item->w, item->h);
+    }
+    refresh_quick_level_layouts();
+    lv_obj_update_layout(s_ui.root);
+}
+
+static bool simulator_quick_drag_tile(lv_indev_t *indev, lv_obj_t *handle, lv_obj_t *tile,
+                                      int32_t dx, int32_t dy)
+{
+    lv_area_t area;
+    lv_obj_get_coords(handle, &area);
+    const int32_t x = (area.x1 + area.x2) / 2;
+    const int32_t y = (area.y1 + area.y2) / 2;
+    const int32_t width = lv_obj_get_width(tile);
+    const int32_t height = lv_obj_get_height(tile);
+    simulator_pointer_event(indev, x, y, LV_INDEV_STATE_PRESSED);
+    lv_delay_ms(8);
+    simulator_pointer_event(indev, x, y, LV_INDEV_STATE_PRESSED);
+    const bool grabbed = s_ui.quick_drag_obj == tile;
+    simulator_pointer_event(indev, x + dx, y + dy, LV_INDEV_STATE_PRESSED);
+    lv_obj_update_layout(s_ui.root);
+    const bool size_preserved = lv_obj_get_width(tile) == width && lv_obj_get_height(tile) == height;
+    const bool group_transparent = lv_obj_get_style_bg_opa(s_ui.quick_level_group, LV_PART_MAIN) == LV_OPA_TRANSP;
+    simulator_pointer_event(indev, x + dx, y + dy, LV_INDEV_STATE_RELEASED);
+    lv_timer_handler();
+    lv_delay_ms(QUICK_TILE_REORDER_MS + 20U);
+    lv_timer_handler();
+    lv_obj_update_layout(s_ui.root);
+    return grabbed && size_preserved && group_transparent;
+}
+
+static bool simulator_quick_default_grid(const quick_panel_layout_t *layout, int32_t cols,
+                                         int32_t rows, int32_t pitch)
+{
+    const quick_tile_rect_t *group = &layout->levels;
+    const int32_t tile = group->w;
+    const int32_t grid_width = (cols - 1) * pitch + tile;
+    const int32_t grid_height = (rows - 1) * pitch + tile;
+    if (tile <= 0 || pitch <= tile || grid_width > s_ui.width || grid_height > s_ui.height ||
+        group->x != (s_ui.width - grid_width) / 2 || group->y != (s_ui.height - grid_height) / 2) {
+        return false;
+    }
+
+    // 组合从左上角占据连续两行，普通按钮各占一个独立格子。
+    uint32_t occupied = 1U | (1U << cols);
+    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+        const quick_tile_rect_t *item = &layout->items[index];
+        const int32_t dx = item->x - group->x;
+        const int32_t dy = item->y - group->y;
+        if (item->w != tile || item->h != tile || dx < 0 || dy < 0 ||
+            dx % pitch != 0 || dy % pitch != 0 || dx / pitch >= cols || dy / pitch >= rows) {
+            return false;
+        }
+        const uint32_t slot = 1U << ((dy / pitch) * cols + dx / pitch);
+        if ((occupied & slot) != 0) {
+            return false;
+        }
+        occupied |= slot;
+    }
+    return simulator_quick_layout_matches(layout, layout);
+}
+
 static bool simulator_quick_levels_reorder(lv_indev_t *indev)
 {
     quick_panel_layout_t *layout = quick_layout_ensure_current();
     const quick_panel_layout_t saved = *layout;
-    lv_area_t volume;
-    lv_obj_get_coords(s_ui.quick_volume_tile, &volume);
-    const lv_point_t start = { (volume.x1 + volume.x2) / 2, (volume.y1 + volume.y2) / 2 };
-    const lv_point_t end = { start.x + saved.items[0].x - saved.levels.x,
-                             start.y + saved.items[0].y - saved.levels.y };
-    set_quick_edit_mode(true);
-    lv_indev_set_long_press_time(indev, 1);
-    simulator_pointer_event(indev, start.x, start.y, LV_INDEV_STATE_PRESSED);
-    lv_delay_ms(8);
-    simulator_pointer_event(indev, start.x, start.y, LV_INDEV_STATE_PRESSED);
-    const bool group_grabbed = s_ui.quick_drag_obj == s_ui.quick_level_group;
-    simulator_pointer_event(indev, end.x, end.y, LV_INDEV_STATE_PRESSED);
-    lv_obj_update_layout(s_ui.root);
-    simulator_pointer_event(indev, end.x, end.y, LV_INDEV_STATE_RELEASED);
-    set_quick_edit_mode(false);
-    const bool moved = layout->levels.x == saved.items[0].x && layout->levels.y == saved.items[0].y &&
-                       lv_obj_get_parent(s_ui.quick_volume_tile) == s_ui.quick_level_group &&
-                       (!s_ui.quick_brightness_tile || lv_obj_get_parent(s_ui.quick_brightness_tile) == s_ui.quick_level_group);
-    if (!group_grabbed || !moved) {
-        ESP_LOGW(TAG, "level reorder: grabbed=%u actual=(%d,%d) expected=(%d,%d)",
-                 (unsigned)group_grabbed, layout->levels.x, layout->levels.y, saved.items[0].x, saved.items[0].y);
+    const bool rendered_layout = simulator_quick_layout_matches(layout, &saved);
+    layout->valid = false;
+    const quick_panel_layout_t initial = *quick_layout_ensure_current();
+    simulator_quick_apply_layout(layout);
+    const bool portrait = s_ui.width < s_ui.height;
+    const int32_t cols = portrait ? 2 : 4;
+    const int32_t rows = portrait ? 4 : 2;
+    const int32_t pitch = initial.levels.h - initial.levels.w;
+    const bool default_grid = rendered_layout && simulator_quick_default_grid(layout, cols, rows, pitch);
+    bool group_moved = false;
+    bool ordinary_stayed = false;
+    if (default_grid) {
+        quick_panel_layout_t expected = initial;
+        const int32_t dx = (cols - 1) * pitch;
+        const int32_t dy = (rows - 2) * pitch;
+        expected.levels.x += dx;
+        expected.levels.y += dy;
+        for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+            quick_tile_rect_t *item = &expected.items[index];
+            if (item->x == expected.levels.x &&
+                (item->y == expected.levels.y || item->y == expected.levels.y + pitch)) {
+                // 保留被挤出按钮的上下顺序，填回组合让出的对应格子。
+                item->x -= dx;
+                item->y -= dy;
+            }
+        }
+
+        set_quick_edit_mode(true);
+        lv_indev_set_long_press_time(indev, 1);
+        const bool group_drag = simulator_quick_drag_tile(indev, s_ui.quick_volume_tile,
+                                                          s_ui.quick_level_group, dx, dy);
+        group_moved = group_drag && simulator_quick_layout_matches(layout, &expected);
+        if (group_moved) {
+            const quick_tile_rect_t *item = &expected.items[0];
+            lv_obj_t *ordinary = s_ui.quick_panel_items[0];
+            const bool ordinary_drag = simulator_quick_drag_tile(indev, ordinary, ordinary,
+                                                                expected.levels.x - item->x,
+                                                                expected.levels.y - item->y);
+            ordinary_stayed = ordinary_drag && simulator_quick_layout_matches(layout, &expected);
+        }
+        set_quick_edit_mode(false);
     }
     *layout = saved;
-    // 冒烟用例只验证编辑行为，保留进入测试前的布局。
-    lv_anim_delete(s_ui.quick_level_group, NULL);
-    lv_anim_delete(s_ui.quick_panel_items[0], NULL);
-    lv_obj_set_pos(s_ui.quick_level_group, saved.levels.x, saved.levels.y);
-    lv_obj_set_pos(s_ui.quick_panel_items[0], saved.items[0].x, saved.items[0].y);
-    return group_grabbed && moved;
+    simulator_quick_apply_layout(layout);
+    if (!default_grid || !group_moved || !ordinary_stayed) {
+        ESP_LOGW(TAG, "level reorder: default=%u group=%u ordinary=%u",
+                 (unsigned)default_grid, (unsigned)group_moved, (unsigned)ordinary_stayed);
+    }
+    return default_grid && group_moved && ordinary_stayed;
+}
+
+static bool simulator_settings_return_feedback(lv_indev_t *indev, int32_t x, int32_t bottom,
+                                               int32_t end_y, bool returns_home)
+{
+    simulator_pointer_event(indev, x, bottom, LV_INDEV_STATE_PRESSED);
+    simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_PRESSED);
+    // 输入设备在后续定时器采样中更新圆形反馈。
+    lv_timer_handler();
+    lv_delay_ms(25U);
+    lv_timer_handler();
+    lv_obj_update_layout(s_ui.root);
+    lv_obj_t *indicator = lv_obj_get_child(s_ui.settings_page, -1);
+    if (indicator && (!lv_obj_has_flag(indicator, LV_OBJ_FLAG_FLOATING) ||
+                      lv_obj_has_flag(indicator, LV_OBJ_FLAG_CLICKABLE) ||
+                      lv_obj_get_style_radius(indicator, LV_PART_MAIN) != LV_RADIUS_CIRCLE)) {
+        indicator = NULL;
+    }
+    const int32_t start_y = indicator ? lv_obj_get_y(indicator) : s_ui.height;
+    const bool appeared = indicator && !lv_obj_has_flag(indicator, LV_OBJ_FLAG_HIDDEN) &&
+                          lv_obj_get_width(indicator) > 0 &&
+                          lv_obj_get_width(indicator) == lv_obj_get_height(indicator) &&
+                          start_y < s_ui.height && settings_view_is_visible();
+
+    simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_RELEASED);
+    const bool settling = indicator && lv_anim_get(indicator, NULL) && settings_view_is_visible();
+    bool moved = false;
+    const uint32_t started = lv_tick_get();
+    while (indicator && lv_anim_get(indicator, NULL) && lv_tick_elaps(started) < 350U) {
+        lv_timer_handler();
+        lv_obj_update_layout(s_ui.root);
+        const int32_t y = lv_obj_get_y(indicator);
+        moved |= returns_home ? y < start_y : y > start_y;
+        lv_delay_ms(5U);
+    }
+    const bool finished = indicator && !lv_anim_get(indicator, NULL) &&
+                          lv_obj_has_flag(indicator, LV_OBJ_FLAG_HIDDEN);
+    const bool destination = returns_home ? !settings_view_is_visible() && s_ui.page == ESP_BMS_LVGL_PAGE_BATTERY :
+                                           settings_view_is_visible();
+    if (!appeared || !settling || !moved || !finished || !destination) {
+        ESP_LOGW(TAG, "settings return: home=%u visible=%u anim=%u moved=%u finished=%u destination=%u",
+                 (unsigned)returns_home, (unsigned)appeared, (unsigned)settling, (unsigned)moved,
+                 (unsigned)finished, (unsigned)destination);
+    }
+    return appeared && settling && moved && finished && destination;
 }
 
 static bool simulator_settings_return_and_quick_levels_smoke(void)
@@ -643,10 +807,9 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     const int32_t end_y = bottom - RETURN_HOME_SWIPE_MIN_DY - 15;
     show_settings_view();
     lv_obj_update_layout(s_ui.root);
-    simulator_pointer_event(indev, x, bottom, LV_INDEV_STATE_PRESSED);
-    simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_PRESSED);
-    simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_RELEASED);
-    const bool settings_root_home = !settings_view_is_visible() && s_ui.page == ESP_BMS_LVGL_PAGE_BATTERY;
+    const bool settings_short_retracted = simulator_settings_return_feedback(
+        indev, x, bottom, bottom - RETURN_HOME_SWIPE_MIN_DY / 2, false);
+    const bool settings_root_home = simulator_settings_return_feedback(indev, x, bottom, end_y, true);
 
     show_settings_view();
     settings_show_detail(SETTINGS_DETAIL_SYSTEM);
@@ -655,10 +818,7 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     simulator_pointer_event(indev, x, end_y - 32, LV_INDEV_STATE_PRESSED);
     simulator_pointer_event(indev, x, end_y - 32, LV_INDEV_STATE_RELEASED);
     const bool settings_scroll_stayed = settings_view_is_visible();
-    simulator_pointer_event(indev, x, bottom, LV_INDEV_STATE_PRESSED);
-    simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_PRESSED);
-    simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_RELEASED);
-    const bool settings_detail_home = !settings_view_is_visible() && s_ui.page == ESP_BMS_LVGL_PAGE_BATTERY;
+    const bool settings_detail_home = simulator_settings_return_feedback(indev, x, bottom, end_y, true);
 
     show_dashboard_view();
     set_quick_panel_open(true);
@@ -689,11 +849,12 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     set_quick_brightness_value(saved_brightness, false, true);
     s_ui.pending_event = saved_event;
     lv_indev_delete(indev);
-    if (!settings_root_home || !settings_scroll_stayed || !settings_detail_home || !brightness_drag ||
-        !volume_muted || !volume_drag || !pair_drag) {
-        ESP_LOGW(TAG, "touch smoke: root=%u scroll=%u detail=%u brightness=%u muted=%u volume=%u pair=%u",
-                 (unsigned)settings_root_home, (unsigned)settings_scroll_stayed, (unsigned)settings_detail_home,
-                 (unsigned)brightness_drag, (unsigned)volume_muted, (unsigned)volume_drag, (unsigned)pair_drag);
+    if (!settings_short_retracted || !settings_root_home || !settings_scroll_stayed || !settings_detail_home ||
+        !brightness_drag || !volume_muted || !volume_drag || !pair_drag) {
+        ESP_LOGW(TAG, "touch smoke: short=%u root=%u scroll=%u detail=%u brightness=%u muted=%u volume=%u pair=%u",
+                 (unsigned)settings_short_retracted, (unsigned)settings_root_home, (unsigned)settings_scroll_stayed,
+                 (unsigned)settings_detail_home, (unsigned)brightness_drag, (unsigned)volume_muted,
+                 (unsigned)volume_drag, (unsigned)pair_drag);
         return false;
     }
     return true;

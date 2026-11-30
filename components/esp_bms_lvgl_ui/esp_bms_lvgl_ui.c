@@ -476,60 +476,223 @@ void show_dashboard_view(void)
     set_quick_panel_open(false);
 }
 
-static void settings_return_swipe_event_cb(lv_event_t *event)
+enum {
+    SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX = 24,
+    SETTINGS_RETURN_SAMPLE_MS = 16,
+    SETTINGS_RETURN_RETRACT_MS = 140,
+    SETTINGS_RETURN_FINISH_MS = 160,
+    SETTINGS_RETURN_READY_LIFT = RETURN_HOME_SWIPE_MIN_DY * 3 / 4,
+    SETTINGS_RETURN_MAX_LIFT = 68,
+    SETTINGS_RETURN_EXIT_LIFT = 112,
+    SETTINGS_RETURN_MIN_DIAMETER = 22,
+    SETTINGS_RETURN_MAX_DIAMETER = 38,
+};
+
+static struct {
+    lv_obj_t *indicator;
+    lv_timer_t *sample_timer;
+    lv_indev_t *pressed_indev;
+    lv_indev_t *committed_indev;
+    lv_point_t start;
+    int32_t center_x;
+    int32_t lift;
+} s_settings_return_swipe;
+
+static bool settings_return_swipe_available(void)
 {
-    enum { SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX = 24 };
-    static lv_indev_t *pressed_indev;
-    static lv_point_t start;
-    lv_indev_t *indev = lv_event_get_current_target(event);
-    const lv_event_code_t code = lv_event_get_code(event);
+    return settings_view_is_visible() && !s_ui.settings_bms_popup &&
+           !s_ui.settings_restore_popup && !s_ui.boot_active && !UI_FLAG(SCREEN_LOCKED) &&
+           !(s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_SYSTEM &&
+             s_ui.settings_system_view == (uint8_t)SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION);
+}
 
-    if (code == LV_EVENT_INDEV_RESET || code == LV_EVENT_DELETE) {
-        if (pressed_indev == indev) {
-            pressed_indev = NULL;
-        }
-        return;
+static void settings_return_swipe_stop_tracking(void)
+{
+    s_settings_return_swipe.pressed_indev = NULL;
+    if (s_settings_return_swipe.sample_timer) {
+        lv_timer_delete(s_settings_return_swipe.sample_timer);
+        s_settings_return_swipe.sample_timer = NULL;
     }
-    if (code != LV_EVENT_PRESSED && code != LV_EVENT_RELEASED) {
-        return;
-    }
+}
 
-    const bool settings_available = settings_view_is_visible() && !s_ui.settings_bms_popup &&
-                                    !s_ui.settings_restore_popup && !s_ui.boot_active &&
-                                    !UI_FLAG(SCREEN_LOCKED) &&
-                                    !(s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_SYSTEM &&
-                                      s_ui.settings_system_view == (uint8_t)SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION);
-    if (code == LV_EVENT_PRESSED) {
-        pressed_indev = NULL;
-        if (settings_available && get_active_pointer(&start) &&
-            start.y >= s_ui.height - SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX) {
-            pressed_indev = indev;
-        }
-        return;
-    }
+static void settings_return_swipe_indicator_deleted_cb(lv_event_t *event)
+{
+    (void)event;
+    settings_return_swipe_stop_tracking();
+    s_settings_return_swipe.committed_indev = NULL;
+    s_settings_return_swipe.indicator = NULL;
+}
 
-    if (pressed_indev != indev) {
+static void settings_return_swipe_draw(void *obj, int32_t lift)
+{
+    lv_obj_t *indicator = obj;
+    s_settings_return_swipe.lift = lift;
+    if (!settings_return_swipe_available()) {
+        s_settings_return_swipe.committed_indev = NULL;
+        set_obj_hidden(indicator, true);
         return;
     }
-    pressed_indev = NULL;
-    lv_point_t end;
-    if (!settings_available || !get_active_pointer(&end) ||
-        !return_home_travel_matches(end.x - start.x, end.y - start.y)) {
+    if (lift == 0) {
+        set_obj_hidden(indicator, true);
         return;
     }
 
+    const int32_t growth = clamp_i32(lift, 0, SETTINGS_RETURN_MAX_LIFT);
+    const int32_t diameter = SETTINGS_RETURN_MIN_DIAMETER +
+        growth * (SETTINGS_RETURN_MAX_DIAMETER - SETTINGS_RETURN_MIN_DIAMETER) / SETTINGS_RETURN_MAX_LIFT;
+    const int32_t ready = clamp_i32(lift, 0, SETTINGS_RETURN_READY_LIFT);
+    const int32_t fade = lift - growth;
+    const int32_t opacity = LV_OPA_60 + (LV_OPA_COVER - LV_OPA_60) * ready / SETTINGS_RETURN_READY_LIFT -
+                            LV_OPA_COVER * fade / (SETTINGS_RETURN_EXIT_LIFT - SETTINGS_RETURN_MAX_LIFT);
+    lv_obj_set_size(indicator, diameter, diameter);
+    lv_obj_set_pos(indicator, s_settings_return_swipe.center_x - diameter / 2, s_ui.height - lift);
+    lv_obj_set_style_bg_opa(indicator, (lv_opa_t)opacity, LV_PART_MAIN);
+    set_obj_hidden(indicator, false);
+}
+
+static void settings_return_swipe_cancel(void)
+{
+    settings_return_swipe_stop_tracking();
+    s_settings_return_swipe.committed_indev = NULL;
+    s_settings_return_swipe.lift = 0;
+    lv_obj_t *indicator = s_settings_return_swipe.indicator;
+    if (indicator) {
+        lv_anim_delete(indicator, settings_return_swipe_draw);
+        set_obj_hidden(indicator, true);
+    }
+}
+
+static void settings_return_swipe_update(const lv_point_t *point)
+{
+    const int32_t dx = point->x - s_settings_return_swipe.start.x;
+    const int32_t up = s_settings_return_swipe.start.y - point->y;
+    const int32_t radius = SETTINGS_RETURN_MAX_DIAMETER / 2;
+    const bool upward = point->x >= 0 && point->y >= 0 &&
+                        up > abs_i32(dx) && abs_i32(dx) <= RETURN_HOME_SWIPE_MAX_DX;
+    const int32_t lift = upward ? clamp_i32(up * 3 / 4, 1, SETTINGS_RETURN_MAX_LIFT) : 0;
+    const int32_t center_x = clamp_i32(s_settings_return_swipe.start.x + dx / 2, radius, s_ui.width - radius);
+    if (lift != s_settings_return_swipe.lift || center_x != s_settings_return_swipe.center_x) {
+        s_settings_return_swipe.center_x = center_x;
+        settings_return_swipe_draw(s_settings_return_swipe.indicator, lift);
+    }
+}
+
+static void settings_return_swipe_sample_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    lv_indev_t *indev = s_settings_return_swipe.pressed_indev;
+    if (!indev || !settings_return_swipe_available() || lv_indev_get_state(indev) != LV_INDEV_STATE_PRESSED) {
+        settings_return_swipe_cancel();
+        return;
+    }
+
+    lv_point_t point;
+    lv_indev_get_point(indev, &point);
+    settings_return_swipe_update(&point);
+}
+
+static void settings_return_swipe_settle_completed_cb(lv_anim_t *anim)
+{
+    (void)anim;
+    const bool committed = s_settings_return_swipe.committed_indev != NULL;
+    s_settings_return_swipe.committed_indev = NULL;
+    s_settings_return_swipe.lift = 0;
+    set_obj_hidden(s_settings_return_swipe.indicator, true);
+    if (!committed || !settings_return_swipe_available()) {
+        return;
+    }
     if (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_BMS &&
         s_ui.settings_bms_view == (uint8_t)SETTINGS_BMS_VIEW_BLE_LIST) {
         queue_action(ESP_BMS_LVGL_ACTION_CANCEL_BMS_CONNECTION);
     }
-    /* 在控件收到抬手事件前接管，避免触发行点击、边缘返回或滚动惯性。 */
-    lv_indev_reset(indev, NULL);
-    UI_SET_FLAG(SETTINGS_SWIPE_TRACKING, false);
-    UI_SET_FLAG(SETTINGS_SWIPE_CONSUMED, false);
-    s_ui.settings_swipe_drag_dx = 0;
-    s_ui.settings_nav_drag_anchor_y = 0;
     move_to_page(ESP_BMS_LVGL_PAGE_BATTERY, false);
     show_dashboard_view();
+}
+
+static void settings_return_swipe_settle(lv_indev_t *committed_indev)
+{
+    s_settings_return_swipe.committed_indev = committed_indev;
+    if (!s_settings_return_swipe.indicator || s_settings_return_swipe.lift == 0) {
+        settings_return_swipe_settle_completed_cb(NULL);
+        return;
+    }
+
+    const bool committed = committed_indev != NULL;
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, s_settings_return_swipe.indicator);
+    lv_anim_set_values(&anim, s_settings_return_swipe.lift, committed ? SETTINGS_RETURN_EXIT_LIFT : 0);
+    lv_anim_set_duration(&anim, committed ? SETTINGS_RETURN_FINISH_MS : SETTINGS_RETURN_RETRACT_MS);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&anim, settings_return_swipe_draw);
+    lv_anim_set_completed_cb(&anim, settings_return_swipe_settle_completed_cb);
+    if (!lv_anim_start(&anim)) {
+        settings_return_swipe_settle_completed_cb(NULL);
+    }
+}
+
+static void settings_return_swipe_event_cb(lv_event_t *event)
+{
+    lv_indev_t *indev = lv_event_get_current_target(event);
+    const lv_event_code_t code = lv_event_get_code(event);
+
+    if (code == LV_EVENT_INDEV_RESET || code == LV_EVENT_DELETE) {
+        if (s_settings_return_swipe.pressed_indev == indev || s_settings_return_swipe.committed_indev == indev) {
+            settings_return_swipe_cancel();
+        }
+        return;
+    }
+    if (code == LV_EVENT_PRESSED) {
+        settings_return_swipe_cancel();
+        if (!settings_return_swipe_available() || !get_active_pointer(&s_settings_return_swipe.start) ||
+            s_settings_return_swipe.start.y < s_ui.height - SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX) {
+            return;
+        }
+
+        s_settings_return_swipe.pressed_indev = indev;
+        if (!s_settings_return_swipe.indicator) {
+            lv_obj_t *indicator = lv_obj_create(s_ui.settings_page);
+            if (!indicator) {
+                return;
+            }
+            clear_style(indicator);
+            lv_obj_clear_flag(indicator, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
+            lv_obj_add_flag(indicator, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_radius(indicator, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(indicator, COLOR_SWITCH_ACTIVE, LV_PART_MAIN);
+            lv_obj_add_event_cb(indicator, settings_return_swipe_indicator_deleted_cb, LV_EVENT_DELETE, NULL);
+            s_settings_return_swipe.indicator = indicator;
+        }
+        lv_obj_move_foreground(s_settings_return_swipe.indicator);
+        /* LVGL 将 PRESSING 发给控件，输入设备层通过定时器读取拖动坐标。 */
+        s_settings_return_swipe.sample_timer = lv_timer_create(settings_return_swipe_sample_cb,
+                                                                SETTINGS_RETURN_SAMPLE_MS, NULL);
+        return;
+    }
+    if (code != LV_EVENT_RELEASED || s_settings_return_swipe.pressed_indev != indev) {
+        return;
+    }
+
+    settings_return_swipe_stop_tracking();
+    lv_point_t end;
+    if (!settings_return_swipe_available() || !get_active_pointer(&end)) {
+        settings_return_swipe_cancel();
+        return;
+    }
+    const bool committed = return_home_travel_matches(end.x - s_settings_return_swipe.start.x,
+                                                     end.y - s_settings_return_swipe.start.y);
+    if (s_settings_return_swipe.indicator && (committed || s_settings_return_swipe.lift == 0)) {
+        settings_return_swipe_update(&end);
+    }
+    if (committed) {
+        /* 在控件收到抬手事件前接管，避免触发行点击、边缘返回或滚动惯性。 */
+        lv_indev_reset(indev, NULL);
+        UI_SET_FLAG(SETTINGS_SWIPE_TRACKING, false);
+        UI_SET_FLAG(SETTINGS_SWIPE_CONSUMED, false);
+        s_ui.settings_swipe_drag_dx = 0;
+        s_ui.settings_nav_drag_anchor_y = 0;
+    }
+    settings_return_swipe_settle(committed ? indev : NULL);
 }
 
 static void settings_register_return_swipe(void)
