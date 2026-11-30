@@ -453,6 +453,11 @@ static bool return_home_start_allowed(const lv_point_t *point)
     return point->y >= (s_ui.height * RETURN_HOME_START_MIN_Y_NUM) / RETURN_HOME_START_MIN_Y_DEN;
 }
 
+static bool return_home_travel_matches(int32_t dx, int32_t dy)
+{
+    return dy <= -RETURN_HOME_SWIPE_MIN_DY && abs_i32(dx) <= RETURN_HOME_SWIPE_MAX_DX;
+}
+
 void show_dashboard_view(void)
 {
     settings_bms_popup_close();
@@ -469,6 +474,83 @@ void show_dashboard_view(void)
     lv_obj_add_flag(s_ui.settings_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_ui.header, LV_OBJ_FLAG_HIDDEN);
     set_quick_panel_open(false);
+}
+
+static void settings_return_swipe_event_cb(lv_event_t *event)
+{
+    enum { SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX = 24 };
+    static lv_indev_t *pressed_indev;
+    static lv_point_t start;
+    lv_indev_t *indev = lv_event_get_current_target(event);
+    const lv_event_code_t code = lv_event_get_code(event);
+
+    if (code == LV_EVENT_INDEV_RESET || code == LV_EVENT_DELETE) {
+        if (pressed_indev == indev) {
+            pressed_indev = NULL;
+        }
+        return;
+    }
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_RELEASED) {
+        return;
+    }
+
+    const bool settings_available = settings_view_is_visible() && !s_ui.settings_bms_popup &&
+                                    !s_ui.settings_restore_popup && !s_ui.boot_active &&
+                                    !UI_FLAG(SCREEN_LOCKED) &&
+                                    !(s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_SYSTEM &&
+                                      s_ui.settings_system_view == (uint8_t)SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION);
+    if (code == LV_EVENT_PRESSED) {
+        pressed_indev = NULL;
+        if (settings_available && get_active_pointer(&start) &&
+            start.y >= s_ui.height - SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX) {
+            pressed_indev = indev;
+        }
+        return;
+    }
+
+    if (pressed_indev != indev) {
+        return;
+    }
+    pressed_indev = NULL;
+    lv_point_t end;
+    if (!settings_available || !get_active_pointer(&end) ||
+        !return_home_travel_matches(end.x - start.x, end.y - start.y)) {
+        return;
+    }
+
+    if (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_BMS &&
+        s_ui.settings_bms_view == (uint8_t)SETTINGS_BMS_VIEW_BLE_LIST) {
+        queue_action(ESP_BMS_LVGL_ACTION_CANCEL_BMS_CONNECTION);
+    }
+    /* 在控件收到抬手事件前接管，避免触发行点击、边缘返回或滚动惯性。 */
+    lv_indev_reset(indev, NULL);
+    UI_SET_FLAG(SETTINGS_SWIPE_TRACKING, false);
+    UI_SET_FLAG(SETTINGS_SWIPE_CONSUMED, false);
+    s_ui.settings_swipe_drag_dx = 0;
+    s_ui.settings_nav_drag_anchor_y = 0;
+    move_to_page(ESP_BMS_LVGL_PAGE_BATTERY, false);
+    show_dashboard_view();
+}
+
+static void settings_register_return_swipe(void)
+{
+    for (lv_indev_t *indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER ||
+            lv_indev_get_display(indev) != s_ui.display) {
+            continue;
+        }
+        bool registered = false;
+        const uint32_t event_count = lv_indev_get_event_count(indev);
+        for (uint32_t index = 0; index < event_count; ++index) {
+            if (lv_event_dsc_get_cb(lv_indev_get_event_dsc(indev, index)) == settings_return_swipe_event_cb) {
+                registered = true;
+                break;
+            }
+        }
+        if (!registered) {
+            lv_indev_add_event_cb(indev, settings_return_swipe_event_cb, LV_EVENT_ALL, NULL);
+        }
+    }
 }
 
 void show_settings_view(void)
@@ -490,6 +572,7 @@ void show_settings_view(void)
     UI_SET_FLAG(SETTINGS_SWIPE_CONSUMED, false);
     settings_show_root();
     lv_obj_move_foreground(s_ui.settings_page);
+    settings_register_return_swipe();
 }
 
 void queue_action_with_commit(esp_bms_lvgl_action_t action, bool committed)
@@ -682,7 +765,7 @@ bool process_return_swipe_event(lv_event_code_t code, bool allow_start)
             }
             return true;
         }
-        if (dy <= -RETURN_HOME_SWIPE_MIN_DY && abs_i32(dx) <= RETURN_HOME_SWIPE_MAX_DX) {
+        if (return_home_travel_matches(dx, dy)) {
             UI_SET_FLAG(RETURN_SWIPE_TRACKING, false);
             s_ui.return_swipe_drag_dy = 0;
             if (UI_FLAG(QUICK_PANEL_OPEN)) {

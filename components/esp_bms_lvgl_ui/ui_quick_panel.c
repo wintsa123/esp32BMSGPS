@@ -8,6 +8,11 @@
 static void quick_edit_set_pressed(bool pressed);
 static lv_obj_t *quick_level_tile_for_kind(quick_level_kind_t kind);
 
+static bool quick_level_tile_is_horizontal(void)
+{
+    return !quick_layout_ensure_current()->tools_vertical;
+}
+
 int32_t abs_i32(int32_t value)
 {
     return value < 0 ? -value : value;
@@ -454,17 +459,31 @@ static void quick_level_overlay_update(quick_level_kind_t kind, uint8_t value)
     }
 }
 
+static void quick_level_tile_update(quick_level_kind_t kind, uint8_t value)
+{
+    lv_obj_t *fill = kind == QUICK_LEVEL_VOLUME ? s_ui.quick_volume_fill : s_ui.quick_brightness_fill;
+    if (!fill) {
+        return;
+    }
+
+    const int32_t minimum = kind == QUICK_LEVEL_VOLUME ? QUICK_VOLUME_MIN : QUICK_BRIGHTNESS_MIN;
+    const int32_t maximum = kind == QUICK_LEVEL_VOLUME ? QUICK_VOLUME_MAX : QUICK_BRIGHTNESS_MAX;
+    const int32_t progress = (value - minimum) * 100 / (maximum - minimum);
+    const bool horizontal = quick_level_tile_is_horizontal();
+    set_obj_hidden(fill, progress == 0);
+    lv_obj_set_size(fill, lv_pct(horizontal ? progress : 100), lv_pct(horizontal ? 100 : progress));
+}
+
 void set_quick_brightness_value(uint8_t brightness_percent, bool queue, bool committed)
 {
+    // 滑动期间由触摸更新进度，避免旧快照覆盖预览值。
+    if (!queue && s_ui.quick_level_drag_tile && s_ui.quick_level_drag_tile == s_ui.quick_brightness_tile) {
+        return;
+    }
     const uint8_t clamped = clamp_brightness_percent(brightness_percent);
-    const bool changed = s_ui.quick_brightness_percent != clamped;
     s_ui.quick_brightness_percent = clamped;
-    if (changed && s_ui.quick_brightness_label) {
-        label_set_text_if_changed(s_ui.quick_brightness_label, LV_SYMBOL_EYE_OPEN);
-    }
-    if (changed) {
-        quick_level_overlay_update(QUICK_LEVEL_BRIGHTNESS, clamped);
-    }
+    quick_level_tile_update(QUICK_LEVEL_BRIGHTNESS, clamped);
+    quick_level_overlay_update(QUICK_LEVEL_BRIGHTNESS, clamped);
     if (queue) {
         quick_level_queue_value(QUICK_LEVEL_BRIGHTNESS, clamped, committed);
     }
@@ -472,11 +491,12 @@ void set_quick_brightness_value(uint8_t brightness_percent, bool queue, bool com
 
 void set_quick_volume_value(uint8_t volume_percent, bool queue, bool committed)
 {
+    if (!queue && s_ui.quick_level_drag_tile && s_ui.quick_level_drag_tile == s_ui.quick_volume_tile) {
+        return;
+    }
     const uint8_t clamped = clamp_volume_percent(volume_percent);
     s_ui.quick_volume_percent = clamped;
-    if (s_ui.quick_volume_label) {
-        label_set_text_if_changed(s_ui.quick_volume_label, LV_SYMBOL_VOLUME_MID);
-    }
+    quick_level_tile_update(QUICK_LEVEL_VOLUME, clamped);
     quick_level_overlay_update(QUICK_LEVEL_VOLUME, clamped);
     if (queue) {
         quick_level_queue_value(QUICK_LEVEL_VOLUME, clamped, committed);
@@ -847,12 +867,17 @@ void set_quick_panel_open(bool open)
     s_ui.quick_pull_drag_dy = 0;
     s_ui.return_swipe_drag_dy = 0;
     if (!open) {
+        if (s_ui.quick_level_drag_tile) {
+            const quick_level_kind_t kind = s_ui.quick_level_drag_tile == s_ui.quick_volume_tile ?
+                                               QUICK_LEVEL_VOLUME : QUICK_LEVEL_BRIGHTNESS;
+            s_ui.quick_level_drag_tile = NULL;
+            quick_level_queue_value(kind, quick_level_current_value(kind), true);
+        }
         s_ui.quick_drag_obj = NULL;
         UI_SET_FLAG(QUICK_DRAG_MOVED, false);
         UI_SET_FLAG(QUICK_LONG_TRIGGERED, false);
         UI_SET_FLAG(QUICK_LEVEL_OVERLAY_ACTIVE, false);
         UI_SET_FLAG(QUICK_LEVEL_OVERLAY_DRAGGED, false);
-        UI_SET_FLAG(QUICK_LEVEL_LONG_TRIGGERED, false);
         quick_toast_cancel();
         UI_SET_FLAG(QUICK_ROTATE_TOAST_ACTIVE, false);
         set_obj_hidden(s_ui.quick_toast, true);
@@ -929,9 +954,14 @@ static lv_color_t quick_icon_color(bool active)
     return active ? COLOR_SOC : COLOR_TEXT;
 }
 
-static lv_color_t quick_bluetooth_symbol_color(bool active)
+static bool quick_item_is_toggle(const quick_panel_item_t *item)
 {
-    return active ? COLOR_SOC : COLOR_TEXT;
+    return item->kind == QUICK_ITEM_BLUETOOTH || item->kind == QUICK_ITEM_HOTSPOT;
+}
+
+static int32_t quick_control_corner_radius(int32_t w, int32_t h)
+{
+    return clamp_i32((w < h ? w : h) / 3, 1, 28);
 }
 
 static void quick_icon_tree_set_color(lv_obj_t *obj, lv_color_t color)
@@ -958,7 +988,7 @@ static void quick_bluetooth_icon_set_active(lv_obj_t *icon, bool active)
         return;
     }
     lv_obj_set_style_bg_opa(icon, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_text_color(icon, quick_bluetooth_symbol_color(active), LV_PART_MAIN);
+    lv_obj_set_style_text_color(icon, active ? COLOR_BG : COLOR_TEXT, LV_PART_MAIN);
 }
 
 static void quick_hotspot_icon_set_active(lv_obj_t *icon, bool active)
@@ -967,13 +997,7 @@ static void quick_hotspot_icon_set_active(lv_obj_t *icon, bool active)
         return;
     }
     lv_obj_set_style_bg_opa(icon, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_text_color(icon, quick_icon_color(active), LV_PART_MAIN);
-}
-
-static bool quick_panel_item_can_stay_active(const quick_panel_item_t *item)
-{
-    return item && (item->kind == QUICK_ITEM_BLUETOOTH ||
-                    item->kind == QUICK_ITEM_HOTSPOT);
+    lv_obj_set_style_text_color(icon, active ? COLOR_BG : COLOR_TEXT, LV_PART_MAIN);
 }
 
 static settings_detail_id_t quick_panel_item_detail_id(const quick_panel_item_t *item)
@@ -1010,7 +1034,9 @@ static void quick_panel_item_apply_active(uint32_t index, bool active)
     const quick_panel_item_t *item = &QUICK_PANEL_ITEMS[index];
     ui_flag_set(&s_ui.quick_panel_item_active_flags, index, active);
     if (s_ui.quick_panel_items[index]) {
-        lv_obj_set_style_bg_color(s_ui.quick_panel_items[index], COLOR_PANEL_ALT, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_ui.quick_panel_items[index],
+                                  active && quick_item_is_toggle(item) ? COLOR_ACCENT : COLOR_PANEL_ALT,
+                                  LV_PART_MAIN);
     }
     if (item->kind == QUICK_ITEM_BLUETOOTH) {
         quick_bluetooth_icon_set_active(s_ui.quick_panel_item_icons[index], active);
@@ -1131,19 +1157,6 @@ static void quick_panel_item_recenter_icon(uint32_t index, bool pressed)
                                quick_panel_item_icon_font(item));
 }
 
-static void quick_level_recenter_icon(quick_level_kind_t kind, bool pressed)
-{
-    quick_panel_layout_t *layout = quick_layout_ensure_current();
-    const quick_tile_rect_t *rect = kind == QUICK_LEVEL_VOLUME ? &layout->volume : &layout->brightness;
-    const int32_t w = quick_tile_pressed_extent(rect->w, pressed);
-    const int32_t h = quick_tile_pressed_extent(rect->h, pressed);
-    quick_symbol_icon_recenter(kind == QUICK_LEVEL_VOLUME ? s_ui.quick_volume_label : s_ui.quick_brightness_label,
-                               w - 8,
-                               h - 8,
-                               quick_level_icon(kind),
-                               &lv_font_montserrat_24);
-}
-
 static void quick_panel_item_set_pressed(uint32_t index, bool pressed)
 {
     if (index >= QUICK_PANEL_BUTTON_COUNT) {
@@ -1152,14 +1165,6 @@ static void quick_panel_item_set_pressed(uint32_t index, bool pressed)
     quick_panel_layout_t *layout = quick_layout_ensure_current();
     quick_tile_apply_press_inset(s_ui.quick_panel_items[index], &layout->items[index], pressed);
     quick_panel_item_recenter_icon(index, pressed);
-}
-
-static void quick_level_set_pressed(quick_level_kind_t kind, bool pressed)
-{
-    quick_panel_layout_t *layout = quick_layout_ensure_current();
-    const quick_tile_rect_t *rect = kind == QUICK_LEVEL_VOLUME ? &layout->volume : &layout->brightness;
-    quick_tile_apply_press_inset(quick_level_tile_for_kind(kind), rect, pressed);
-    quick_level_recenter_icon(kind, pressed);
 }
 
 static void quick_tile_set_scale(lv_obj_t *obj, int32_t scale)
@@ -1265,9 +1270,15 @@ void quick_panel_item_event_cb(lv_event_t *event)
             quick_tile_set_scale(tile, QUICK_TILE_SCALE_LONG);
             quick_drag_begin(tile, QUICK_DRAG_TARGET_ITEM, (uint8_t)index);
         } else {
-            quick_toast_show_text(ui_t(item->toast_text, item->toast_text_en));
             UI_SET_FLAG(QUICK_LONG_TRIGGERED, true);
             lv_indev_wait_release(lv_indev_active());
+            if (quick_item_is_toggle(item)) {
+                quick_panel_item_set_pressed(index, false);
+                show_settings_view();
+                settings_show_detail(quick_panel_item_detail_id(item));
+            } else {
+                quick_toast_show_text(ui_t(item->toast_text, item->toast_text_en));
+            }
         }
         return;
     }
@@ -1294,33 +1305,24 @@ void quick_panel_item_event_cb(lv_event_t *event)
             screen_lock_enter();
             return;
         }
+        if (item->kind == QUICK_ITEM_BLUETOOTH) {
+            perform_ui_action(ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH, false);
+            return;
+        }
+        if (item->kind == QUICK_ITEM_HOTSPOT) {
+            perform_ui_action(ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING, false);
+            return;
+        }
         const settings_detail_id_t detail_id = quick_panel_item_detail_id(item);
         if (detail_id != SETTINGS_DETAIL_NONE) {
             show_settings_view();
             settings_show_detail(detail_id);
             return;
         }
-        const bool rebuilds_view = item->click_action == ESP_BMS_LVGL_ACTION_ROTATE_DISPLAY ||
-                                   item->click_action == ESP_BMS_LVGL_ACTION_SHOW_SETTINGS ||
-                                   item->click_action == ESP_BMS_LVGL_ACTION_SHOW_DASHBOARD;
-        bool should_perform_action = true;
-        if (!rebuilds_view && index < QUICK_PANEL_BUTTON_COUNT) {
-            if (quick_panel_item_can_stay_active(item)) {
-                const bool next_active = !ui_flag_get(s_ui.quick_panel_item_active_flags, index);
-                ui_flag_set(&s_ui.quick_panel_item_local_override_flags, index, true);
-                ui_flag_set(&s_ui.quick_panel_item_local_active_flags, index, next_active);
-                should_perform_action = next_active || item->kind == QUICK_ITEM_BLUETOOTH;
-            }
-            quick_panel_item_apply_active(index, ui_flag_get(s_ui.quick_panel_item_local_override_flags, index) ?
-                                                 ui_flag_get(s_ui.quick_panel_item_local_active_flags, index) :
-                                                 ui_flag_get(s_ui.quick_panel_item_active_flags, index));
-        }
         const bool close_panel = item->click_action == ESP_BMS_LVGL_ACTION_ROTATE_DISPLAY ||
                                  item->click_action == ESP_BMS_LVGL_ACTION_SHOW_SETTINGS ||
                                  item->click_action == ESP_BMS_LVGL_ACTION_SHOW_DASHBOARD;
-        if (should_perform_action) {
-            perform_ui_action(item->click_action, close_panel);
-        }
+        perform_ui_action(item->click_action, close_panel);
     }
 }
 
@@ -1480,7 +1482,8 @@ lv_obj_t *quick_panel_tile(lv_obj_t *parent,
     lv_obj_t *box = panel(parent, x, y, w, h, COLOR_PANEL_ALT);
     const int32_t content_w = w - 8;
     const int32_t content_h = h - 8;
-    lv_obj_set_style_radius(box, 8, LV_PART_MAIN);
+    lv_obj_set_style_radius(box, quick_item_is_toggle(item) ? quick_control_corner_radius(w, h) : 8,
+                            LV_PART_MAIN);
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(box, quick_panel_item_event_cb, LV_EVENT_PRESSED, (void *)item);
     lv_obj_add_event_cb(box, quick_panel_item_event_cb, LV_EVENT_PRESSING, (void *)item);
@@ -1513,7 +1516,10 @@ static bool quick_item_active_from_snapshot(const quick_panel_item_t *item,
     }
     switch (item->kind) {
     case QUICK_ITEM_BLUETOOTH:
-        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED);
+        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED) ||
+               snapshot->bluetooth_advertise_pending ||
+               SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING) ||
+               snapshot->bluetooth_pairing;
     case QUICK_ITEM_HOTSPOT:
         return SNAPSHOT_FLAG(snapshot, SETUP_AP_ENABLED) || snapshot->wifi == ESP_BMS_WIFI_SETUP_AP;
     case QUICK_ITEM_ROTATE:
@@ -1526,11 +1532,7 @@ static bool quick_item_active_from_snapshot(const quick_panel_item_t *item,
 void update_quick_item_colors(const esp_bms_dashboard_snapshot_t *snapshot)
 {
     for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
-        const bool snapshot_active = quick_item_active_from_snapshot(&QUICK_PANEL_ITEMS[index], snapshot);
-        const bool active = ui_flag_get(s_ui.quick_panel_item_local_override_flags, index) ?
-                                ui_flag_get(s_ui.quick_panel_item_local_active_flags, index) :
-                                snapshot_active;
-        quick_panel_item_apply_active(index, active);
+        quick_panel_item_apply_active(index, quick_item_active_from_snapshot(&QUICK_PANEL_ITEMS[index], snapshot));
     }
 }
 
@@ -1713,41 +1715,48 @@ void quick_level_overlay_hide(void)
     }
 }
 
-static bool quick_level_set_from_pointer(quick_level_kind_t kind, bool committed)
+static bool quick_level_value_at_pointer(quick_level_kind_t kind,
+                                         lv_obj_t *track,
+                                         bool horizontal,
+                                         uint8_t *value)
 {
     lv_point_t point = { 0 };
-    lv_obj_t *track = s_ui.quick_level_overlay_track;
-    if (!quick_level_overlay_matches(kind) || !get_active_pointer(&point) || !track) {
+    if (!track || !get_active_pointer(&point)) {
         return false;
     }
 
     lv_area_t area = { 0 };
     lv_obj_get_coords(track, &area);
-    const int32_t min_value = kind == QUICK_LEVEL_VOLUME ? QUICK_VOLUME_MIN : QUICK_BRIGHTNESS_MIN;
-    const int32_t max_value = kind == QUICK_LEVEL_VOLUME ? QUICK_VOLUME_MAX : QUICK_BRIGHTNESS_MAX;
-    const int32_t range = max_value - min_value;
-    int32_t percent = min_value;
-    if (UI_FLAG(QUICK_LEVEL_OVERLAY_HORIZONTAL)) {
-        const int32_t track_w = area.x2 - area.x1 + 1;
-        const int32_t offset = point.x - area.x1;
-        percent = min_value + ((offset * range) / (track_w > 1 ? track_w - 1 : 1));
-    } else {
-        const int32_t track_h = area.y2 - area.y1 + 1;
-        const int32_t offset = area.y2 - point.y;
-        percent = min_value + ((offset * range) / (track_h > 1 ? track_h - 1 : 1));
-    }
-    const uint8_t snapped = quick_level_snap_drag_value(kind, percent);
-    UI_SET_FLAG(QUICK_LEVEL_OVERLAY_DRAGGED, true);
-
-    if (kind == QUICK_LEVEL_VOLUME) {
-        set_quick_volume_value(snapped, true, committed);
-    } else {
-        set_quick_brightness_value(snapped, true, committed);
-    }
-    if (!committed) {
-        quick_level_save_timer_restart();
-    }
+    const int32_t minimum = kind == QUICK_LEVEL_VOLUME ? QUICK_VOLUME_MIN : QUICK_BRIGHTNESS_MIN;
+    const int32_t maximum = kind == QUICK_LEVEL_VOLUME ? QUICK_VOLUME_MAX : QUICK_BRIGHTNESS_MAX;
+    const int32_t extent = horizontal ? area.x2 - area.x1 : area.y2 - area.y1;
+    const int32_t offset = horizontal ? point.x - area.x1 : area.y2 - point.y;
+    const int32_t percent = minimum + (offset * (maximum - minimum)) / (extent > 0 ? extent : 1);
+    *value = quick_level_snap_drag_value(kind, percent);
     return true;
+}
+
+static void quick_level_apply_pointer_value(quick_level_kind_t kind, uint8_t value, bool committed)
+{
+    if (kind == QUICK_LEVEL_VOLUME) {
+        set_quick_volume_value(value, true, committed);
+    } else {
+        set_quick_brightness_value(value, true, committed);
+    }
+}
+
+static void quick_level_set_from_pointer(quick_level_kind_t kind)
+{
+    uint8_t value;
+    if (!quick_level_overlay_matches(kind) ||
+        !quick_level_value_at_pointer(kind, s_ui.quick_level_overlay_track,
+                                      UI_FLAG(QUICK_LEVEL_OVERLAY_HORIZONTAL), &value)) {
+        return;
+    }
+
+    UI_SET_FLAG(QUICK_LEVEL_OVERLAY_DRAGGED, true);
+    quick_level_apply_pointer_value(kind, value, false);
+    quick_level_save_timer_restart();
 }
 
 static void quick_level_overlay_event_cb(lv_event_t *event)
@@ -1762,21 +1771,18 @@ static void quick_level_overlay_event_cb(lv_event_t *event)
         const bool on_track = quick_level_pointer_on_track();
         UI_SET_FLAG(QUICK_LEVEL_POINTER_ACTIVE, on_track);
         if (on_track) {
-            (void)quick_level_set_from_pointer(kind, false);
+            quick_level_set_from_pointer(kind);
         } else {
             quick_level_commit_current();
             quick_level_overlay_hide();
         }
     } else if (code == LV_EVENT_PRESSING && UI_FLAG(QUICK_LEVEL_POINTER_ACTIVE)) {
-        (void)quick_level_set_from_pointer(kind, false);
+        quick_level_set_from_pointer(kind);
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         if (code == LV_EVENT_RELEASED && UI_FLAG(QUICK_LEVEL_POINTER_ACTIVE)) {
-            (void)quick_level_set_from_pointer(kind, false);
+            quick_level_set_from_pointer(kind);
         }
         UI_SET_FLAG(QUICK_LEVEL_POINTER_ACTIVE, false);
-        quick_level_set_pressed(kind, false);
-        quick_tile_set_scale(quick_level_tile_for_kind(kind), QUICK_TILE_SCALE_NORMAL);
-        UI_SET_FLAG(QUICK_LEVEL_LONG_TRIGGERED, false);
     }
 }
 
@@ -1789,20 +1795,10 @@ void quick_level_event_cb(lv_event_t *event)
         return;
     }
 
-    const bool overlay_for_this_tile = quick_level_overlay_matches(kind);
-    if (overlay_for_this_tile) {
-        return;
-    }
-
     if (!UI_FLAG(QUICK_PANEL_INTERACTIVE)) {
-        if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-            quick_level_set_pressed(kind, false);
-            quick_tile_set_scale(tile, QUICK_TILE_SCALE_NORMAL);
-        }
         return;
     }
-
-    if (!overlay_for_this_tile && process_return_swipe_event(code, false)) {
+    if (process_return_swipe_event(code, false)) {
         return;
     }
 
@@ -1824,29 +1820,32 @@ void quick_level_event_cb(lv_event_t *event)
         return;
     }
 
+    lv_obj_t *track = kind == QUICK_LEVEL_VOLUME ? s_ui.quick_volume_track : s_ui.quick_brightness_track;
+    const bool horizontal = quick_level_tile_is_horizontal();
+    uint8_t value = quick_level_current_value(kind);
     if (code == LV_EVENT_PRESSED) {
-        UI_SET_FLAG(QUICK_LEVEL_LONG_TRIGGERED, false);
-        quick_level_set_pressed(kind, true);
-    } else if (code == LV_EVENT_LONG_PRESSED) {
-        UI_SET_FLAG(QUICK_LEVEL_LONG_TRIGGERED, true);
-        quick_toast_show_text(kind == QUICK_LEVEL_VOLUME
-                                  ? ui_t(QUICK_VOLUME_TOAST_HINT, "Volume")
-                                  : ui_t(QUICK_BRIGHTNESS_TOAST_HINT, "Brightness"));
-        lv_indev_wait_release(lv_indev_active());
-    } else if (code == LV_EVENT_PRESS_LOST) {
-        quick_level_set_pressed(kind, false);
-        UI_SET_FLAG(QUICK_LEVEL_LONG_TRIGGERED, false);
-    } else if (code == LV_EVENT_RELEASED) {
-        quick_level_set_pressed(kind, false);
-    } else if (code == LV_EVENT_CLICKED) {
-        if (UI_FLAG(QUICK_LEVEL_LONG_TRIGGERED)) {
-            UI_SET_FLAG(QUICK_LEVEL_LONG_TRIGGERED, false);
-            return;
+        if (quick_level_value_at_pointer(kind, track, horizontal, &value)) {
+            s_ui.quick_level_drag_tile = tile;
+            quick_level_apply_pointer_value(kind, value, false);
         }
-        quick_toast_cancel();
-        set_obj_hidden(s_ui.quick_toast, true);
-        show_dashboard_view();
-        quick_level_overlay_show(kind);
+    } else if (code == LV_EVENT_PRESSING && s_ui.quick_level_drag_tile == tile) {
+        if (quick_level_value_at_pointer(kind, track, horizontal, &value) &&
+            value != quick_level_current_value(kind)) {
+            quick_level_apply_pointer_value(kind, value, false);
+        }
+    } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && s_ui.quick_level_drag_tile == tile) {
+        s_ui.quick_level_drag_tile = NULL;
+        if (code == LV_EVENT_RELEASED) {
+            (void)quick_level_value_at_pointer(kind, track, horizontal, &value);
+        }
+        quick_level_apply_pointer_value(kind, value, true);
+    } else if (code == LV_EVENT_CLICKED) {
+        lv_point_t point;
+        if (!get_active_pointer(&point)) {
+            // 原生按键确认无指针坐标，沿用原有大滑条弹层。
+            show_dashboard_view();
+            quick_level_overlay_show(kind);
+        }
     }
 }
 
@@ -1859,8 +1858,8 @@ lv_obj_t *quick_level_tile(lv_obj_t *parent,
                                   uint8_t value)
 {
     lv_obj_t *box = panel(parent, x, y, w, h, COLOR_PANEL_ALT);
-    lv_obj_set_style_radius(box, 8, LV_PART_MAIN);
-    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(box, quick_control_corner_radius(w, h), LV_PART_MAIN);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(box, quick_level_event_cb, LV_EVENT_PRESSED, (void *)(uintptr_t)kind);
     lv_obj_add_event_cb(box, quick_level_event_cb, LV_EVENT_PRESSING, (void *)(uintptr_t)kind);
     lv_obj_add_event_cb(box, quick_level_event_cb, LV_EVENT_RELEASED, (void *)(uintptr_t)kind);
@@ -1868,28 +1867,45 @@ lv_obj_t *quick_level_tile(lv_obj_t *parent,
     lv_obj_add_event_cb(box, quick_level_event_cb, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)kind);
     lv_obj_add_event_cb(box, quick_level_event_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)kind);
 
-    lv_obj_t *level_label = quick_symbol_icon(box,
-                                              w - 8,
-                                              h - 8,
-                                              quick_level_icon(kind),
-                                              &lv_font_montserrat_24);
-    if (level_label) {
-        lv_obj_set_style_text_color(level_label, COLOR_TEXT, LV_PART_MAIN);
-    }
+    const bool horizontal = quick_level_tile_is_horizontal();
+    const int32_t content_w = w > 8 ? w - 8 : 1;
+    const int32_t content_h = h > 8 ? h - 8 : 1;
+    const int32_t cross_axis = horizontal ? content_h : content_w;
+    const int32_t long_axis = horizontal ? content_w : content_h;
+    const int32_t track_thickness = clamp_i32(cross_axis / 3, 1, 28);
+    const int32_t track_margin = clamp_i32(long_axis / 10, 0, 8);
+    const int32_t track_offset = track_thickness + track_margin;
+    quick_symbol_icon(box,
+                      horizontal ? content_w : content_w - track_offset,
+                      horizontal ? content_h - track_offset : content_h,
+                      quick_level_icon(kind),
+                      &lv_font_montserrat_24);
+
+    lv_obj_t *track = panel(box,
+                            horizontal ? track_margin : content_w - track_offset,
+                            horizontal ? content_h - track_offset : track_margin,
+                            horizontal ? content_w - 2 * track_margin : track_thickness,
+                            horizontal ? track_thickness : content_h - 2 * track_margin,
+                            COLOR_MUTED);
+    lv_obj_set_style_bg_opa(track, LV_OPA_30, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(track, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(track, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(track, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *fill = panel(track, 0, 0, 0, 0, COLOR_ACCENT);
+    lv_obj_set_style_radius(fill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(fill, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(fill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(fill, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
     if (kind == QUICK_LEVEL_VOLUME) {
         s_ui.quick_volume_tile = box;
-        s_ui.quick_volume_label = level_label;
-        s_ui.quick_volume_track = NULL;
-        s_ui.quick_volume_fill = NULL;
-        s_ui.quick_volume_knob = NULL;
+        s_ui.quick_volume_track = track;
+        s_ui.quick_volume_fill = fill;
         set_quick_volume_value(value, false, true);
     } else {
         s_ui.quick_brightness_tile = box;
-        s_ui.quick_brightness_label = level_label;
-        s_ui.quick_brightness_track = NULL;
-        s_ui.quick_brightness_fill = NULL;
-        s_ui.quick_brightness_knob = NULL;
+        s_ui.quick_brightness_track = track;
+        s_ui.quick_brightness_fill = fill;
         set_quick_brightness_value(value, false, true);
     }
     return box;

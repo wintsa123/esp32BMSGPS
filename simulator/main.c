@@ -505,6 +505,16 @@ static bool apply_action_event(host_app_t *app, const esp_bms_lvgl_action_event_
     case ESP_BMS_LVGL_ACTION_RESTORE_DEFAULTS:
         init_snapshot(app);
         return true;
+    case ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH:
+        if (snapshot_flag_get(snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED) ||
+            snapshot->bluetooth_pairing) {
+            snapshot_flag_set(snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, false);
+            snapshot_flag_set(snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_ADVERTISING, false);
+            snapshot->bluetooth_pairing = false;
+            snapshot->bluetooth_advertise_pending = false;
+            return true;
+        }
+        /* fall through */
     case ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING:
         snapshot_flag_set(
             snapshot,

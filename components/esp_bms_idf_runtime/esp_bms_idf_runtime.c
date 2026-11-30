@@ -6297,7 +6297,6 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
             runtime->bluetooth_conn_handle = 0xFFFFU;
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_CONNECTED, false);
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
-            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, true);
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
             runtime_ble_media_hid_snapshot_clear(runtime);
 #endif
@@ -6358,7 +6357,9 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
                                 desc.sec_state.encrypted;
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_CONNECTED, paired);
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
-            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, !paired);
+            if (paired) {
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
+            }
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
             if (paired) {
                 runtime->snapshot.ble_media_hid_connected = true;
@@ -6382,8 +6383,6 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
                          event->enc_change.status,
                          find_rc);
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
-                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
-                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, true);
                 if (find_rc != 0 || event->enc_change.status == BLE_HS_ENOTCONN) {
                     runtime->bluetooth_conn_handle = 0xFFFFU;
                 }
@@ -7364,6 +7363,7 @@ static bool runtime_action_feature_enabled(esp_bms_lvgl_action_t action)
     case ESP_BMS_LVGL_ACTION_SELECT_CONTROLLER_TYPE:
         return ESP_BMS_FEATURE_CONTROLLER;
     case ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING:
+    case ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH:
         return ESP_BMS_FEATURE_BMS || ESP_BMS_FEATURE_CONTROLLER || ESP_BMS_FEATURE_BLE_MEDIA_HID;
     case ESP_BMS_LVGL_ACTION_PHONE_MEDIA_PREVIOUS:
     case ESP_BMS_LVGL_ACTION_PHONE_MEDIA_NEXT:
@@ -7730,8 +7730,26 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
 #else
         return false;
 #endif
+    case ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH:
     case ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING:
         if (runtime->bluetooth_conn_handle != 0xFFFFU) {
+#if ESP_BMS_FEATURE_BLE
+            if (event->action == ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH) {
+                // 取消手机广播重试，再断开手机链路。BMS 和控制器仍共用当前 BLE 主机。
+                const bool advertise_requested = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED);
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
+                const int rc = ble_gap_terminate(runtime->bluetooth_conn_handle,
+                                                 BLE_ERR_REM_USER_CONN_TERM);
+                if (rc != 0 && rc != BLE_HS_EALREADY && rc != BLE_HS_ENOTCONN) {
+                    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, advertise_requested);
+                    ESP_LOGW(TAG, "[bt] phone disconnect failed: rc=%d", rc);
+                    return false;
+                }
+                runtime->bluetooth_pair_deadline_us = 0;
+                runtime->bluetooth_pair_initiate_at_us = 0;
+                return true;
+            }
+#endif
             return false;
         }
         if (RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) ||
@@ -7851,6 +7869,8 @@ const char *esp_bms_idf_runtime_action_name(esp_bms_lvgl_action_t action)
         return "cancel-bms-connection";
     case ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING:
         return "enable-bluetooth-advertising";
+    case ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH:
+        return "toggle-phone-bluetooth";
     case ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION:
         return "cycle-level-position";
     case ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION:

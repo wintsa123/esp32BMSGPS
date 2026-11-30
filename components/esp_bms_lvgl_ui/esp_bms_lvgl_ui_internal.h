@@ -228,7 +228,6 @@ typedef enum {
     UI_STATE_FLAG_QUICK_LEVEL_OVERLAY_ACTIVE = UINT32_C(1) << 19,
     UI_STATE_FLAG_QUICK_LEVEL_OVERLAY_DRAGGED = UINT32_C(1) << 20,
     UI_STATE_FLAG_QUICK_LEVEL_OVERLAY_HORIZONTAL = UINT32_C(1) << 21,
-    UI_STATE_FLAG_QUICK_LEVEL_LONG_TRIGGERED = UINT32_C(1) << 22,
     UI_STATE_FLAG_INITIALIZED = UINT32_C(1) << 26,
     UI_STATE_FLAG_QUICK_ROTATE_TOAST_ACTIVE = UINT32_C(1) << 27,
     UI_STATE_FLAG_QUICK_LEVEL_POINTER_ACTIVE = UINT32_C(1) << 28,
@@ -492,16 +491,13 @@ typedef struct {
     lv_obj_t *quick_pull_zone;
     lv_obj_t *quick_panel;
     lv_obj_t *quick_panel_items[QUICK_PANEL_BUTTON_COUNT];
-    lv_obj_t *quick_brightness_label;
     lv_obj_t *quick_brightness_track;
     lv_obj_t *quick_brightness_fill;
-    lv_obj_t *quick_brightness_knob;
     lv_obj_t *quick_brightness_tile;
-    lv_obj_t *quick_volume_label;
     lv_obj_t *quick_volume_track;
     lv_obj_t *quick_volume_fill;
-    lv_obj_t *quick_volume_knob;
     lv_obj_t *quick_volume_tile;
+    lv_obj_t *quick_level_drag_tile;
     lv_obj_t *quick_level_overlay;
     lv_obj_t *quick_level_overlay_value;
     lv_obj_t *quick_level_overlay_track;
@@ -525,8 +521,6 @@ typedef struct {
     lv_obj_t *screen_unlock_hint;
     lv_timer_t *screen_unlock_timer;
     uint8_t quick_panel_item_active_flags;
-    uint8_t quick_panel_item_local_active_flags;
-    uint8_t quick_panel_item_local_override_flags;
     quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT];
 
     lv_obj_t *speed;
