@@ -35,7 +35,7 @@
     </td>
   </tr>
   <tr>
-    <th>BMW S1000RR 风格仪表</th>
+    <th>旧版 BMW S1000RR 风格仪表</th>
     <th>控制器数据</th>
   </tr>
   <tr>
@@ -49,7 +49,7 @@
     </td>
   </tr>
   <tr>
-    <th colspan="2">本田 火刃 风格仪表</th>
+    <th colspan="2">旧版本田 Fireblade 风格仪表</th>
   </tr>
   <tr>
     <td align="center" colspan="2">
@@ -149,7 +149,7 @@
 
 ## 🚀 配置、构建与烧录
 
-`start.sh`（Linux/macOS）和 `start.cmd`（Windows）是统一固件配置器。先用 `doctor` 检查环境；无参数运行进入交互式配置。`--dashboards` 可选 `s1000rr`、`controller`、`fireblade`，`--modules` 只编入所需模块。
+`start.sh`（Linux/macOS）和 `start.cmd`（Windows）是统一固件配置器。先用 `doctor` 检查环境；无参数运行进入交互式配置。`--dashboards controller` 选择内置控制器仪表，`--modules` 只编入所需模块。宝马 S1000RR 风格和本田 Fireblade 风格主题可在 App 的「车辆设置 → 仪表」下载。连接 ESP32 的 Wi-Fi 后应用主题，实时仪表和下次开机动画共用该主题，重启后继续使用。
 
 Linux/macOS：
 
@@ -158,17 +158,17 @@ Linux/macOS：
 ./start.sh doctor
 ./start.sh install-idf --dir /vol1/1000/toolchains/esp-idf-v6.0.2
 
-# 交互式配置，或校验/保存火刃+BMS+控制器配置档
+# 交互式配置，或校验或保存控制器仪表与 BMS 的配置档
 ./start.sh
-./start.sh validate --profile fireblade --modules bms,controller --dashboards fireblade
-./start.sh configure --profile fireblade --modules bms,controller --dashboards fireblade
+./start.sh validate --profile controller-bms --modules bms,controller --dashboards controller
+./start.sh configure --profile controller-bms --modules bms,controller --dashboards controller
 
 # 写入配置并在隔离目录中本地构建；云构建只触发工作流，不会推送
-./start.sh build-local --profile fireblade --modules bms,controller --dashboards fireblade
-./start.sh build-cloud --profile fireblade --modules bms,controller --dashboards fireblade
+./start.sh build-local --profile controller-bms --modules bms,controller --dashboards controller
+./start.sh build-cloud --profile controller-bms --modules bms,controller --dashboards controller
 ```
 
-Windows 使用相同参数，将命令替换为 `.\start.cmd`，例如 `.\start.cmd doctor`、`.\start.cmd` 或 `.\start.cmd build-local --profile fireblade --modules bms,controller --dashboards fireblade`。Windows 首次安装可运行 `.\start.cmd install-idf --dir C:\esp\esp-idf-v6.0.2`；当前 Linux 主机的公共 ESP-IDF 位于 `/vol1/1000/toolchains/esp-idf-v6.0.2`，工具缓存位于 `/vol1/1000/toolchains/.espressif-v6.0.2`。
+Windows 使用相同参数，将命令替换为 `.\start.cmd`，例如 `.\start.cmd doctor`、`.\start.cmd` 或 `.\start.cmd build-local --profile controller-bms --modules bms,controller --dashboards controller`。Windows 首次安装可运行 `.\start.cmd install-idf --dir C:\esp\esp-idf-v6.0.2`；当前 Linux 主机的公共 ESP-IDF 位于 `/vol1/1000/toolchains/esp-idf-v6.0.2`，工具缓存位于 `/vol1/1000/toolchains/.espressif-v6.0.2`。
 
 Linux 本地串口：
 

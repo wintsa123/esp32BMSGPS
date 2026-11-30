@@ -1,16 +1,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 let chromium;
 try { ({chromium} = require('playwright')); }
 catch { ({chromium} = require('/vol1/1000/.tools/battery-browser/node_modules/playwright')); }
 (async () => {
   // Every preview action belongs to firmware settings; navigation/media actions stay out.
-  const catalogue = JSON.parse(fs.readFileSync('vercel/src/preview-controls.json', 'utf8'));
+  const catalogue = JSON.parse(fs.readFileSync(path.join(process.env.DASHBOARD_PROJECT || 'vercel', 'src', 'preview-controls.json'), 'utf8'));
   const firmware = fs.readFileSync('components/esp_bms_idf_runtime/esp_bms_remote_controls.inc', 'utf8');
   const firmwareIds = [...firmware.matchAll(/\{"\w+", "(\w+)",/g)].map(match => match[1]);
   const ids = catalogue.flatMap(group => group.controls.map(control => control.id));
   assert(ids.every(id => firmwareIds.includes(id)));
-  for (const id of ['dashboard','settings','quick_menu','previous','play_pause','next','volume_up','volume_down','controller_connection','controller_scan','calibrate_cancel']) assert(!ids.includes(id));
+  for (const id of ['dashboard_style','boot_style','dashboard','settings','quick_menu','previous','play_pause','next','volume_up','volume_down','controller_connection','controller_scan','calibrate_cancel']) assert(!ids.includes(id));
   assert.deepEqual(catalogue.map(group => group.zh), ['热点共享','蓝牙','BMS 设置','GPS','仪表','控制器','系统']);
   const browser = await chromium.launch({headless:true,args:['--no-sandbox']});
   try {
@@ -21,12 +22,12 @@ catch { ({chromium} = require('/vol1/1000/.tools/battery-browser/node_modules/pl
     await page.getByRole('button',{name:'功能',exact:true}).click();
     const controls = page.getByRole('region',{name:'面板功能控制',exact:true});
     await controls.getByText('测试预览',{exact:true}).waitFor();
-    assert.equal(await controls.locator('details').count(), 7);
+    assert.equal(await controls.locator('.feature-group').count(), 7);
     assert.equal(await controls.locator('.feature-row').count(), ids.length + 7 + 1 + 2);
     for (const id of ['brightness','volume','display_rotation','speed_unit','speed_source','bms_type','controller_type','ant_channel','bms_mac','controller_mac']) assert.equal(await controls.locator(`#control-${id}`).count(),1);
     assert.equal(await controls.locator('input[type="file"]').count(), 0);
-    assert.equal(await controls.locator('details[open]').count(), 0);
-    assert(await controls.locator('details').evaluateAll(groups => groups.every(group => {
+    assert.equal(await controls.locator('#control-dashboard_style, #control-boot_style').count(), 0);
+    assert(await controls.locator('.feature-group').evaluateAll(groups => groups.every(group => {
       let dangerSeen = false;
       return [...group.querySelectorAll('.feature-row')].every(row => {
         const danger = !!row.querySelector('.control-danger');
@@ -36,7 +37,6 @@ catch { ({chromium} = require('/vol1/1000/.tools/battery-browser/node_modules/pl
     })), 'destructive rows follow all regular options in every category');
     for (const id of ['bms_disconnect', 'restore']) assert.equal(await controls.locator(`#control-${id}`).evaluate(row => row === row.parentElement.querySelector('.feature-row:last-child')),true);
 
-    await controls.locator('summary').filter({hasText:'控制器'}).click();
     await controls.locator('#control-ratio').click();
     const editor = page.getByRole('dialog');
     const ratio = editor.getByLabel(/^传动比 × 100/);
@@ -57,12 +57,10 @@ catch { ({chromium} = require('/vol1/1000/.tools/battery-browser/node_modules/pl
     assert.equal(await editor.getByRole('spinbutton').inputValue(), '250', 'return discards unsubmitted edits');
     await editor.getByRole('button',{name:'取消',exact:true}).click();
     await editor.waitFor({state:'detached'});
-    await controls.locator('summary').filter({hasText:'系统'}).click();
     await controls.locator('#control-restore').click();
     await editor.getByRole('button',{name:'确认执行',exact:true}).click();
     await editor.waitFor({state:'detached'});
     assert.equal(await page.locator('.dashboard-sheet [role="alert"]').count(), 0);
-    await controls.locator('summary').filter({hasText:'BMS 设置'}).click();
     await controls.locator('#control-ant_channel').click();
     await editor.getByRole('radio',{name:'通道 B（充电器接口）',exact:true}).check();
     await editor.getByRole('button',{name:'应用',exact:true}).click();

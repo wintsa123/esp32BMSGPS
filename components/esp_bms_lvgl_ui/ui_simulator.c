@@ -27,9 +27,7 @@ uint32_t esp_bms_lvgl_ui_simulator_object_count(void)
 
 uint8_t esp_bms_lvgl_ui_simulator_static_cache_count(void)
 {
-    return (uint8_t)((s_ui.battery_static_cache.active ? 1U : 0U) +
-                     (s_ui.fireblade_static_cache.active ? 1U : 0U) +
-                     (s_ui.speed_static_cache.active ? 1U : 0U));
+    return s_ui.battery_static_cache.active ? 1U : 0U;
 }
 
 static bool simulator_soc_color_smoke(void)
@@ -97,13 +95,7 @@ static bool simulator_native_speed_dashboard_smoke(void)
         (s_ui.controller_speed && s_ui.controller_speed_unit && s_ui.controller_gear &&
          s_ui.controller_power && s_ui.controller_rpm && s_ui.controller_temp &&
          s_ui.controller_motor_temp);
-    const bool fireblade_ready =
-        !s_ui.fireblade_page ||
-        (s_ui.native_fireblade_dashboard && s_ui.fireblade_time && s_ui.fireblade_soc &&
-         s_ui.fireblade_speed && s_ui.fireblade_speed_unit && s_ui.fireblade_gear &&
-         s_ui.fireblade_consumption && s_ui.fireblade_range && s_ui.fireblade_average_speed &&
-         s_ui.fireblade_date && s_ui.fireblade_needle_black && s_ui.fireblade_needle_red);
-    return controller_ready && fireblade_ready;
+    return controller_ready;
 }
 
 static bool simulator_native_bms_landscape_smoke(void)
@@ -119,72 +111,40 @@ static bool simulator_native_bms_landscape_smoke(void)
            simulator_tree_has_label(s_ui.battery_page, s_ui.bms_cycle_capacity_buf);
 }
 
-static bool simulator_boot_image_matches(const lv_obj_t *obj, uint32_t width, uint32_t height)
+bool esp_bms_lvgl_ui_simulator_instrument_matches(const esp_bms_instrument_theme_t *theme)
 {
-    if (!obj || !lv_obj_check_type(obj, &lv_image_class)) {
-        return false;
+    const instrument_view_t *view = &s_ui.instrument_dashboard;
+    if (!instrument_theme_available(theme) && ESP_BMS_FEATURE_DASHBOARD_CONTROLLER) {
+        return s_ui.controller_page && !lv_obj_has_flag(s_ui.controller_page, LV_OBJ_FLAG_HIDDEN) &&
+               (!view->object || lv_obj_has_flag(view->object, LV_OBJ_FLAG_HIDDEN));
     }
-    const lv_image_dsc_t *image = lv_image_get_src(obj);
-    return image && image->header.magic == LV_IMAGE_HEADER_MAGIC &&
-           image->header.cf == LV_COLOR_FORMAT_RGB565 && image->header.w == width &&
-           image->header.h == height && image->header.stride == width * sizeof(uint16_t) &&
-           image->data && image->data_size == image->header.stride * height;
+    return view->object && !lv_obj_has_flag(view->object, LV_OBJ_FLAG_HIDDEN) &&
+           (!s_ui.controller_page || lv_obj_has_flag(s_ui.controller_page, LV_OBJ_FLAG_HIDDEN)) &&
+           (!instrument_theme_available(theme) ||
+            (view->theme.layout == theme->layout &&
+             view->theme.background_rgb == theme->background_rgb &&
+             view->theme.foreground_rgb == theme->foreground_rgb &&
+             view->theme.accent_rgb == theme->accent_rgb &&
+             view->theme.warning_rgb == theme->warning_rgb));
 }
 
-bool esp_bms_lvgl_ui_simulator_boot_gauge_matches(
-    esp_bms_boot_animation_style_t animation_style,
-    uint8_t progress_percent)
+bool esp_bms_lvgl_ui_simulator_boot_matches(uint8_t layout, uint8_t progress_percent)
 {
-    const bool intro = progress_percent < BOOT_GAUGE_BRAND_INTRO_PERCENT;
-    const esp_bms_speed_dashboard_style_t style = boot_gauge_dashboard_style();
-    const bool fireblade = style == ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE;
-    const bool rr_intro = animation_style == ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR &&
-                          progress_percent >= BOOT_GAUGE_BMW_RR_PERCENT && intro;
-    const bool brand_intro = intro && !rr_intro;
-    const bool dashboard_matches = intro
-                                       ? (fireblade
-                                              ? s_ui.fireblade_page &&
-                                                    lv_obj_has_flag(s_ui.fireblade_page,
-                                                                    LV_OBJ_FLAG_HIDDEN)
-                                              : s_ui.speed_art &&
-                                                    lv_obj_has_flag(s_ui.speed_art,
-                                                                    LV_OBJ_FLAG_HIDDEN))
-                                       : fireblade
-                                       ? s_ui.fireblade_page &&
-                                             !lv_obj_has_flag(s_ui.fireblade_page,
-                                                              LV_OBJ_FLAG_HIDDEN) &&
-                                             s_ui.speed_art &&
-                                             lv_obj_has_flag(s_ui.speed_art,
-                                                             LV_OBJ_FLAG_HIDDEN)
-                                       : s_ui.speed_art &&
-                                             !lv_obj_has_flag(s_ui.speed_art,
-                                                              LV_OBJ_FLAG_HIDDEN) &&
-                                             (!s_ui.fireblade_page ||
-                                              lv_obj_has_flag(s_ui.fireblade_page,
-                                                              LV_OBJ_FLAG_HIDDEN));
-    const bool brand_matches =
-        simulator_boot_image_matches(s_ui.boot_brand_mark, fireblade ? 164U : 118U,
-                                     fireblade ? 124U : 116U) &&
-                               (brand_intro
-                                    ? !lv_obj_has_flag(s_ui.boot_brand_mark, LV_OBJ_FLAG_HIDDEN)
-                                    : lv_obj_has_flag(s_ui.boot_brand_mark, LV_OBJ_FLAG_HIDDEN));
-    const bool rr_matches = animation_style == ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR
-                                ? simulator_boot_image_matches(s_ui.boot_rr_mark, 112U, 57U) &&
-                                      (rr_intro
-                                           ? !lv_obj_has_flag(s_ui.boot_rr_mark,
-                                                              LV_OBJ_FLAG_HIDDEN)
-                                           : lv_obj_has_flag(s_ui.boot_rr_mark,
-                                                             LV_OBJ_FLAG_HIDDEN))
-                                : !s_ui.boot_rr_mark;
-    const bool overlay_matches = s_ui.boot_overlay &&
-                                 lv_obj_get_style_bg_opa(s_ui.boot_overlay, LV_PART_MAIN) ==
-                                     (intro ? LV_OPA_COVER : LV_OPA_TRANSP);
-    return boot_animation_style_is_gauge((uint8_t)animation_style) && s_ui.boot_active &&
-           s_ui.boot_animation_style == (uint8_t)animation_style &&
-           s_ui.boot_overlay && !s_ui.boot_status && !s_ui.boot_progress &&
-           s_ui.last_snapshot.speed_dashboard_style == style &&
-           s_ui.last_snapshot.speed_deci_units == boot_gauge_demo_speed(progress_percent) &&
-           dashboard_matches && brand_matches && rr_matches && overlay_matches;
+    if (!s_ui.boot_active || !s_ui.boot_overlay) {
+        return false;
+    }
+    const instrument_view_t *view = &s_ui.boot_instrument;
+    if (layout == ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT) {
+        char progress[6];
+        snprintf(progress, sizeof(progress), "%u%%", (unsigned)progress_percent);
+        return !view->object && s_ui.boot_progress &&
+               strcmp(lv_label_get_text(s_ui.boot_progress), progress) == 0;
+    }
+    const uint32_t maximum = s_ui.boot_speed_unit == ESP_BMS_SPEED_UNIT_MPH ? 1200U : 1800U;
+    const uint32_t phase = progress_percent <= 50U ? progress_percent * 2U :
+                                                       (100U - progress_percent) * 2U;
+    return view->object && view->sweep && view->theme.layout == layout &&
+           view->speed_deci == (int32_t)(maximum * phase / 100U);
 }
 
 bool esp_bms_lvgl_ui_simulator_snapshot_matches(const esp_bms_dashboard_snapshot_t *snapshot)
@@ -817,7 +777,7 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     simulator_pointer_event(indev, x, bottom - 32, LV_INDEV_STATE_PRESSED);
     simulator_pointer_event(indev, x, end_y - 32, LV_INDEV_STATE_PRESSED);
     simulator_pointer_event(indev, x, end_y - 32, LV_INDEV_STATE_RELEASED);
-    const bool settings_scroll_stayed = settings_view_is_visible();
+    const bool settings_scroll_stayed = settings_view_is_visible() && !s_ui.settings_restore_popup;
     const bool settings_detail_home = simulator_settings_return_feedback(indev, x, bottom, end_y, true);
 
     show_dashboard_view();
@@ -910,18 +870,59 @@ bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void)
         dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_MUSIC)) {
         return false;
     }
+    lv_obj_t *theme_name = s_ui.settings_theme_name;
+    if (!theme_name || !simulator_tree_has_label(s_ui.settings_carousel, ui_t("主题", "Theme")) ||
+        lv_obj_has_flag(lv_obj_get_parent(theme_name), LV_OBJ_FLAG_CLICKABLE)) {
+        return false;
+    }
+    const esp_bms_dashboard_snapshot_t saved = s_ui.last_snapshot;
+    esp_bms_dashboard_snapshot_t themed = saved;
+    const int32_t theme_names[][2] = { { 0x4e3b, 0x9898 }, { 0x9ed8, 0x8ba4 } };
+    for (size_t index = 0; index < ARRAY_SIZE(theme_names); ++index) {
+        lv_font_glyph_dsc_t descriptor;
+        const lv_font_t *font = settings_title_font();
+        if (!lv_font_get_glyph_dsc(font, &descriptor, (uint32_t)theme_names[index][0], 0) ||
+            !lv_font_get_glyph_dsc(font, &descriptor, (uint32_t)theme_names[index][1], 0)) {
+            return false;
+        }
+    }
+    themed.instrument_theme.layout = ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
+    apply_dashboard_snapshot(&themed);
+    const bool default_name = strcmp(lv_label_get_text(theme_name), ui_t("默认", "Default")) == 0;
+    themed.instrument_theme.layout = ESP_BMS_INSTRUMENT_LAYOUT_ARC;
+    snprintf(themed.instrument_theme.id, sizeof(themed.instrument_theme.id), "s1000rr");
+    apply_dashboard_snapshot(&themed);
+    const bool uploaded_name = strcmp(lv_label_get_text(theme_name), ui_t("宝马 S1000RR", "BMW S1000RR")) == 0;
+    apply_dashboard_snapshot(&saved);
+    if (!default_name || !uploaded_name) {
+        return false;
+    }
+#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
+    settings_show_detail(SETTINGS_DETAIL_DASHBOARD);
+    if (simulator_tree_has_label(s_ui.settings_detail, ui_t("仪表 UI", "Dashboard UI"))) {
+        return false;
+    }
+#endif
     settings_show_detail(SETTINGS_DETAIL_SYSTEM);
-    if (simulator_tree_has_label(s_ui.settings_detail, "屏幕校准") ||
-        esp_bms_lvgl_ui_handle_native_gesture(
+    if (simulator_tree_has_label(s_ui.settings_detail, ui_t("屏幕校准", "Touch calibration")) ||
+        simulator_tree_has_label(s_ui.settings_detail, ui_t("亮度", "Brightness")) ||
+        simulator_tree_has_label(s_ui.settings_detail, ui_t("调节条位置", "Slider position")) ||
+        simulator_tree_has_label(s_ui.settings_detail, ui_t("启动动画", "Boot animation")) ||
+        simulator_tree_has_label(s_ui.settings_detail, ui_t("旋转屏幕", "Rotate screen"))) {
+        return false;
+    }
+#if ESP_BMS_FEATURE_AUDIO
+    if (esp_bms_lvgl_ui_handle_native_gesture(
             ESP_BMS_LVGL_NATIVE_GESTURE_KEY_NEXT) != ESP_OK ||
         esp_bms_lvgl_ui_handle_native_gesture(
             ESP_BMS_LVGL_NATIVE_GESTURE_KEY_CONFIRM) != ESP_OK ||
-        s_ui.settings_system_view != (uint8_t)SETTINGS_SYSTEM_VIEW_BRIGHTNESS ||
+        s_ui.settings_system_view != (uint8_t)SETTINGS_SYSTEM_VIEW_VOLUME ||
         esp_bms_lvgl_ui_handle_native_gesture(
             ESP_BMS_LVGL_NATIVE_GESTURE_KEY_BACK) != ESP_OK ||
         s_ui.settings_system_view != (uint8_t)SETTINGS_SYSTEM_VIEW_ROOT) {
         return false;
     }
+#endif
 
     show_dashboard_view();
     move_to_page(ESP_BMS_LVGL_PAGE_BATTERY, false);
@@ -941,27 +942,6 @@ bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void)
         s_ui.pack_voltage && lv_label_get_text(s_ui.pack_voltage) == s_ui.bms_pack_voltage_buf;
     return soc_applied && voltage_applied && simulator_quick_connectivity_smoke() &&
            simulator_settings_return_and_quick_levels_smoke();
-}
-
-bool esp_bms_lvgl_ui_simulator_boot_animation_preview_active(void)
-{
-    return s_ui.settings_boot_preview_timer != NULL;
-}
-
-bool esp_bms_lvgl_ui_simulator_boot_animation_settings_visible(void)
-{
-    return UI_FLAG(INITIALIZED) && s_ui.settings_page &&
-           !lv_obj_has_flag(s_ui.settings_page, LV_OBJ_FLAG_HIDDEN) &&
-           s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_SYSTEM &&
-           s_ui.settings_system_view ==
-               (uint8_t)SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION &&
-           s_ui.settings_boot_preview_button &&
-           !lv_obj_has_flag(s_ui.settings_boot_preview_button, LV_OBJ_FLAG_HIDDEN) &&
-           simulator_tree_has_label(s_ui.settings_detail, "BMW S1000RR") &&
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-           simulator_tree_has_label(s_ui.settings_detail, "HONDA Fireblade") &&
-#endif
-           true;
 }
 
 bool esp_bms_lvgl_ui_simulator_gps_settings_visible(void)
@@ -1353,35 +1333,4 @@ bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void)
            bluetooth_pin_visible && bluetooth_pin_hidden && bluetooth_connected && bluetooth_disconnected;
 }
 
-esp_err_t esp_bms_lvgl_ui_simulator_open_boot_animation_settings(void)
-{
-    ESP_RETURN_ON_FALSE(UI_FLAG(INITIALIZED), ESP_ERR_INVALID_STATE, TAG,
-                        "UI is not initialized");
-    ESP_RETURN_ON_FALSE(!s_ui.settings_boot_preview_timer,
-                        ESP_ERR_INVALID_STATE, TAG,
-                        "boot animation preview is active");
-    show_settings_view();
-    settings_show_system_view(SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION);
-    ESP_RETURN_ON_FALSE(
-        esp_bms_lvgl_ui_simulator_boot_animation_settings_visible(),
-        ESP_ERR_INVALID_STATE, TAG,
-        "boot animation settings view did not open");
-    return ESP_OK;
-}
-
-esp_err_t esp_bms_lvgl_ui_simulator_play_boot_animation(void)
-{
-    ESP_RETURN_ON_FALSE(
-        esp_bms_lvgl_ui_simulator_boot_animation_settings_visible(),
-        ESP_ERR_INVALID_STATE, TAG,
-        "boot animation settings view is not active");
-    (void)lv_obj_send_event(s_ui.settings_boot_preview_button,
-                            LV_EVENT_CLICKED,
-                            NULL);
-    ESP_RETURN_ON_FALSE(
-        esp_bms_lvgl_ui_simulator_boot_animation_preview_active(),
-        ESP_ERR_INVALID_STATE, TAG,
-        "boot animation preview did not start");
-    return ESP_OK;
-}
 #endif

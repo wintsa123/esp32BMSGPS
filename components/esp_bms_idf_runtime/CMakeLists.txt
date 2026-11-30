@@ -35,21 +35,12 @@ endif()
 if(NOT DEFINED ESP_BMS_FEATURE_BLE_MEDIA_HID)
     set(ESP_BMS_FEATURE_BLE_MEDIA_HID 0)
 endif()
-if(NOT DEFINED ESP_BMS_FEATURE_DASHBOARD_S1000RR)
-    set(ESP_BMS_FEATURE_DASHBOARD_S1000RR 1)
-endif()
-if(NOT DEFINED ESP_BMS_FEATURE_DASHBOARD_CONTROLLER)
-    set(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER 1)
-endif()
-if(NOT DEFINED ESP_BMS_FEATURE_DASHBOARD_FIREBLADE)
-    set(ESP_BMS_FEATURE_DASHBOARD_FIREBLADE 1)
-endif()
 if(ESP_BMS_FEATURE_OTA)
     list(APPEND ESP_BMS_RUNTIME_REQUIRES esp_bms_ota)
 endif()
 
 idf_component_register(
-    SRCS "esp_bms_idf_runtime.c" "esp_bms_cast_protocol.c" "esp_bms_capacity_estimate.c" "esp_bms_ride_records.c" "esp_bms_speed_dashboard.c"
+    SRCS "esp_bms_idf_runtime.c" "esp_bms_cast_protocol.c" "esp_bms_capacity_estimate.c" "esp_bms_ride_records.c" "esp_bms_speed_dashboard.c" "esp_bms_instrument_theme_package.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "${ESP_BMS_PROFILE_GENERATED_DIR}"
     REQUIRES ${ESP_BMS_RUNTIME_REQUIRES}
@@ -66,7 +57,4 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ESP_BMS_FEATURE_OTA=${ESP_BMS_FEATURE_OTA}
     ESP_BMS_FEATURE_CAST=${ESP_BMS_FEATURE_CAST}
     ESP_BMS_FEATURE_BLE_MEDIA_HID=${ESP_BMS_FEATURE_BLE_MEDIA_HID}
-    ESP_BMS_FEATURE_DASHBOARD_S1000RR=${ESP_BMS_FEATURE_DASHBOARD_S1000RR}
-    ESP_BMS_FEATURE_DASHBOARD_CONTROLLER=${ESP_BMS_FEATURE_DASHBOARD_CONTROLLER}
-    ESP_BMS_FEATURE_DASHBOARD_FIREBLADE=${ESP_BMS_FEATURE_DASHBOARD_FIREBLADE}
 )

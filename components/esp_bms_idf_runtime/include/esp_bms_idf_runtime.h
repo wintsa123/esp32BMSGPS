@@ -230,6 +230,8 @@ struct esp_bms_idf_runtime {
     char controller_bound_name[ESP_BMS_IDF_BMS_SCAN_NAME_LEN + 1U];
     char bluetooth_name[32];
     SemaphoreHandle_t http_pending_lock;
+    esp_bms_instrument_theme_t committed_instrument_theme;
+    bool instrument_theme_dirty;
     SemaphoreHandle_t bms_scan_lock;
     SemaphoreHandle_t ride_records_lock;
     SemaphoreHandle_t gps_track_lock;

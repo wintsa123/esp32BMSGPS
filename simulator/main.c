@@ -165,7 +165,7 @@ static void init_snapshot(host_app_t *app)
     snapshot->speed_unit = ESP_BMS_SPEED_UNIT_KMH;
     snapshot->speed_source = ESP_BMS_SPEED_SOURCE_GPS;
     snapshot->active_speed_source = ESP_BMS_SPEED_SOURCE_GPS;
-    snapshot->speed_dashboard_style = ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE;
+    snapshot->speed_dashboard_style = ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER;
     snapshot->gps_module_state = (uint8_t)ESP_BMS_GPS_MODULE_AVAILABLE;
     snapshot->gps_satellites_visible = 12U;
     snapshot->gps_satellites_used = 7U;
@@ -441,42 +441,6 @@ static bool apply_action_event(host_app_t *app, const esp_bms_lvgl_action_event_
         }
         refresh_speed_snapshot(app);
         return true;
-    case ESP_BMS_LVGL_ACTION_TOGGLE_CONTROLLER_PAGE:
-        snapshot_flag_set(snapshot,
-                          ESP_BMS_DASHBOARD_FLAG_CONTROLLER_PAGE_ENABLED,
-                          !snapshot_flag_get(snapshot, ESP_BMS_DASHBOARD_FLAG_CONTROLLER_PAGE_ENABLED));
-        snapshot->speed_dashboard_style =
-            snapshot_flag_get(snapshot, ESP_BMS_DASHBOARD_FLAG_CONTROLLER_PAGE_ENABLED)
-                ? ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER
-                : ESP_BMS_SPEED_DASHBOARD_STYLE_S1000RR;
-        return true;
-    case ESP_BMS_LVGL_ACTION_SET_SPEED_DASHBOARD_STYLE:
-        if (esp_bms_lvgl_action_event_flag_get(
-                event, ESP_BMS_LVGL_ACTION_EVENT_FLAG_NUMERIC_DELTA_VALID) &&
-            event->numeric_delta >= ESP_BMS_SPEED_DASHBOARD_STYLE_S1000RR &&
-            event->numeric_delta <= ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE) {
-            snapshot->speed_dashboard_style =
-                (esp_bms_speed_dashboard_style_t)event->numeric_delta;
-            snapshot_flag_set(
-                snapshot,
-                ESP_BMS_DASHBOARD_FLAG_CONTROLLER_PAGE_ENABLED,
-                snapshot->speed_dashboard_style == ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER);
-            return true;
-        }
-        return false;
-    case ESP_BMS_LVGL_ACTION_SET_BOOT_ANIMATION_STYLE:
-        if (esp_bms_lvgl_action_event_flag_get(
-                event, ESP_BMS_LVGL_ACTION_EVENT_FLAG_NUMERIC_DELTA_VALID) &&
-            event->numeric_delta >= ESP_BMS_BOOT_ANIMATION_CHARGE &&
-            (event->numeric_delta <= ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-                || event->numeric_delta == ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE
-#endif
-                )) {
-            snapshot->boot_animation_style = (uint8_t)event->numeric_delta;
-            return true;
-        }
-        return false;
     case ESP_BMS_LVGL_ACTION_TOGGLE_SPEED_SOURCE:
         {
             const esp_bms_speed_source_t target =
@@ -612,7 +576,7 @@ static void print_help(const char *program)
 {
     printf("用法: %s [--portrait] [--resolution WIDTHxHEIGHT] [--headless] [--screenshot FILE.bmp] "
            "[--page battery|controller|gps|cast|music] "
-           "[--style s1000rr|controller|fireblade] [--boot charge|bmw|honda] "
+           "[--style controller|arc|bar] [--boot charge|arc|bar] "
            "[--boot-progress 0..100] [--language zh|en]\n",
            program);
     puts("鼠标: 横向拖动=切页（黑场跟手）  下拉=快捷面板");
@@ -739,104 +703,83 @@ static bool run_capability_matrix(host_app_t *app)
     return esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK;
 }
 
-static bool run_boot_style_smoke(host_app_t *app,
-                                 esp_bms_boot_animation_style_t animation_style,
-                                 esp_bms_speed_dashboard_style_t dashboard_style)
+static esp_bms_instrument_theme_t simulator_instrument_theme(uint8_t layout)
 {
-    static const uint8_t progress_steps[] = { 0U, 25U, 32U, 40U, 55U, 70U, 85U, 100U };
-    app->snapshot.boot_animation_style = (uint8_t)animation_style;
-    app->snapshot.speed_dashboard_style = dashboard_style;
-    snapshot_flag_set(&app->snapshot,
-                      ESP_BMS_DASHBOARD_FLAG_CONTROLLER_PAGE_ENABLED,
-                      dashboard_style == ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER);
+    if (layout == ESP_BMS_INSTRUMENT_LAYOUT_ARC) {
+        return (esp_bms_instrument_theme_t) {
+            .layout = layout,
+            .animation_ms = 2400U,
+            .background_rgb = 0x041420,
+            .foreground_rgb = 0xe6f4ff,
+            .accent_rgb = 0x2dccf0,
+            .warning_rgb = 0xff6b44,
+            .id = "skyarc",
+        };
+    }
+    if (layout == ESP_BMS_INSTRUMENT_LAYOUT_BAR) {
+        return (esp_bms_instrument_theme_t) {
+            .layout = layout,
+            .animation_ms = 1800U,
+            .background_rgb = 0x170d04,
+            .foreground_rgb = 0xfff0db,
+            .accent_rgb = 0xffb636,
+            .warning_rgb = 0xf25341,
+            .id = "amberbar",
+        };
+    }
+    return (esp_bms_instrument_theme_t) { .layout = layout };
+}
+
+static bool run_boot_style_smoke(host_app_t *app, uint8_t layout)
+{
+    static const uint8_t progress_steps[] = { 0U, 25U, 50U, 75U, 100U };
+    const uint8_t rendered_layout = layout == ESP_BMS_INSTRUMENT_LAYOUT_ARC ||
+                                    layout == ESP_BMS_INSTRUMENT_LAYOUT_BAR ? layout :
+                                        ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
+    app->snapshot.instrument_theme = simulator_instrument_theme(layout);
     if (esp_bms_lvgl_ui_boot_start(&app->snapshot) != ESP_OK) {
         return false;
     }
-    for (size_t index = 0U;
-         index < sizeof(progress_steps) / sizeof(progress_steps[0]);
-         ++index) {
-        const char *status = progress_steps[index] == 100U ? "SYSTEM READY" : "GPS CHECK";
-        if (esp_bms_lvgl_ui_boot_update(progress_steps[index], status) != ESP_OK ||
-            (animation_style != ESP_BMS_BOOT_ANIMATION_CHARGE &&
-             !esp_bms_lvgl_ui_simulator_boot_gauge_matches(animation_style,
-                                                            progress_steps[index]))) {
+    for (size_t index = 0; index < sizeof(progress_steps) / sizeof(progress_steps[0]); ++index) {
+        const uint8_t progress = progress_steps[index];
+        if (esp_bms_lvgl_ui_boot_update(progress, "BOOT") != ESP_OK ||
+            !esp_bms_lvgl_ui_simulator_boot_matches(rendered_layout, progress)) {
             return false;
         }
         lv_timer_handler();
         lv_delay_ms(2);
     }
-    return esp_bms_lvgl_ui_boot_finish(&app->snapshot) == ESP_OK;
+    return esp_bms_lvgl_ui_boot_finish(&app->snapshot) == ESP_OK &&
+           esp_bms_lvgl_ui_simulator_snapshot_matches(&app->snapshot);
 }
 
-static bool run_settings_boot_preview_smoke(
-    host_app_t *app,
-    esp_bms_boot_animation_style_t animation_style,
-    bool test_rebuild)
+#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
+static bool run_instrument_theme_smoke(host_app_t *app)
 {
-    app->snapshot.boot_animation_style = (uint8_t)animation_style;
-    const esp_bms_dashboard_snapshot_t snapshot_before = app->snapshot;
-    if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK ||
-        esp_bms_lvgl_ui_simulator_open_boot_animation_settings() != ESP_OK ||
-        !esp_bms_lvgl_ui_simulator_boot_animation_settings_visible() ||
-        esp_bms_lvgl_ui_simulator_play_boot_animation() != ESP_OK ||
-        !esp_bms_lvgl_ui_simulator_boot_animation_preview_active()) {
-        fputs("settings boot preview did not start\n", stderr);
+    static const uint8_t layouts[] = { ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT,
+                                       ESP_BMS_INSTRUMENT_LAYOUT_ARC,
+                                       ESP_BMS_INSTRUMENT_LAYOUT_BAR, UINT8_MAX };
+    if (esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_GPS, false) != ESP_OK) {
         return false;
     }
-    const uint32_t started_ms = lv_tick_get();
-    while (esp_bms_lvgl_ui_simulator_boot_animation_preview_active() &&
-           lv_tick_elaps(started_ms) < 4500U) {
-        lv_timer_handler();
-        lv_delay_ms(5);
+    for (size_t index = 0; index < sizeof(layouts) / sizeof(layouts[0]); ++index) {
+        app->snapshot.instrument_theme = simulator_instrument_theme(layouts[index]);
+        if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK ||
+            !esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme)) {
+            return false;
+        }
     }
-    esp_bms_lvgl_action_event_t event = { 0 };
-    const bool preview_finished =
-        !esp_bms_lvgl_ui_simulator_boot_animation_preview_active();
-    const bool settings_restored =
-        esp_bms_lvgl_ui_simulator_boot_animation_settings_visible();
-    const bool no_action =
-        esp_bms_lvgl_ui_take_action_event(&event) == ESP_OK &&
-        event.action == ESP_BMS_LVGL_ACTION_NONE;
-    const bool snapshot_unchanged =
-        memcmp(&snapshot_before, &app->snapshot, sizeof(snapshot_before)) == 0;
-    if (!preview_finished || !settings_restored || !no_action ||
-        !snapshot_unchanged) {
-        fprintf(stderr,
-                "settings boot preview mismatch: finished=%d settings=%d action=%d snapshot=%d\n",
-                preview_finished ? 1 : 0,
-                settings_restored ? 1 : 0,
-                no_action ? 1 : 0,
-                snapshot_unchanged ? 1 : 0);
-        return false;
-    }
-    if (!test_rebuild) {
-        return esp_bms_lvgl_ui_show_dashboard() == ESP_OK;
-    }
-    if (esp_bms_lvgl_ui_simulator_play_boot_animation() != ESP_OK) {
-        fputs("settings boot preview rebuild smoke did not start\n", stderr);
-        return false;
-    }
+    app->snapshot.instrument_theme = simulator_instrument_theme(ESP_BMS_INSTRUMENT_LAYOUT_ARC);
     rotate_display(app);
-    if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK ||
-        esp_bms_lvgl_ui_simulator_boot_animation_preview_active() ||
-        !esp_bms_lvgl_ui_simulator_boot_animation_settings_visible()) {
-        fputs("settings boot preview did not recover after rebuild\n", stderr);
-        return false;
-    }
-    memset(&event, 0, sizeof(event));
-    if (esp_bms_lvgl_ui_take_action_event(&event) != ESP_OK ||
-        event.action != ESP_BMS_LVGL_ACTION_NONE ||
-        memcmp(&snapshot_before, &app->snapshot, sizeof(snapshot_before)) != 0 ||
-        esp_bms_lvgl_ui_show_dashboard() != ESP_OK) {
-        fputs("settings boot preview rebuild changed state\n", stderr);
-        return false;
-    }
+    const bool portrait_ok = esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK &&
+        esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme);
     rotate_display(app);
-    return esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK;
+    return esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK && portrait_ok &&
+           esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme);
 }
+#endif
 
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE && \
-    (ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER)
+#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
 static bool run_native_dashboard_transition(host_app_t *app,
                                             esp_bms_lvgl_page_t page,
                                             uint32_t *snapshot_updates)
@@ -872,7 +815,7 @@ static bool run_native_dashboard_stress(host_app_t *app)
         return true;
     }
 
-    app->snapshot.speed_dashboard_style = ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE;
+    app->snapshot.instrument_theme = simulator_instrument_theme(ESP_BMS_INSTRUMENT_LAYOUT_ARC);
     refresh_speed_snapshot(app);
     if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK ||
         esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_BATTERY, false) != ESP_OK ||
@@ -897,7 +840,7 @@ static bool run_native_dashboard_stress(host_app_t *app)
             return false;
         }
         const uint32_t objects = esp_bms_lvgl_ui_simulator_object_count();
-        const uint8_t expected_cache = page == ESP_BMS_LVGL_PAGE_GPS ? 2U : 1U;
+        const uint8_t expected_cache = page == ESP_BMS_LVGL_PAGE_BATTERY ? 1U : 0U;
         if (page == ESP_BMS_LVGL_PAGE_GPS && gps_objects == 0U) {
             gps_objects = objects;
         }
@@ -992,43 +935,19 @@ static bool run_headless_feature_matrix(host_app_t *app)
         fputs("snapshot restore smoke failed\n", stderr);
         return false;
     }
-    if (!run_boot_style_smoke(app,
-                              ESP_BMS_BOOT_ANIMATION_CHARGE,
-                              ESP_BMS_SPEED_DASHBOARD_STYLE_S1000RR) ||
-        !run_boot_style_smoke(app,
-                              ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR,
-                              ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE)) {
-        fputs("S1000RR boot animation smoke failed\n", stderr);
+    if (!run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT) ||
+        !run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_ARC) ||
+        !run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_BAR) ||
+        !run_boot_style_smoke(app, UINT8_MAX)) {
+        fputs("instrument boot smoke failed\n", stderr);
         return false;
     }
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-    if (!run_boot_style_smoke(app,
-                              ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE,
-                              ESP_BMS_SPEED_DASHBOARD_STYLE_S1000RR)) {
-        fputs("Fireblade boot animation smoke failed\n", stderr);
+#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
+    if (!run_instrument_theme_smoke(app)) {
+        fputs("instrument theme selection smoke failed\n", stderr);
         return false;
     }
 #endif
-    bool settings_preview_ok =
-        run_settings_boot_preview_smoke(app, ESP_BMS_BOOT_ANIMATION_CHARGE, false) &&
-        run_settings_boot_preview_smoke(app,
-                                        ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR,
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-                                        false);
-#else
-                                        true);
-#endif
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-    settings_preview_ok = settings_preview_ok &&
-                          run_settings_boot_preview_smoke(
-                              app,
-                              ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE,
-                              true);
-#endif
-    if (!settings_preview_ok) {
-        fputs("settings boot animation smoke failed\n", stderr);
-        return false;
-    }
     init_snapshot(app);
     if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK) {
         return false;
@@ -1037,8 +956,7 @@ static bool run_headless_feature_matrix(host_app_t *app)
         fputs("BMS dashboard snapshot smoke failed\n", stderr);
         return false;
     }
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE && \
-    (ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER)
+#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
     return run_native_dashboard_stress(app);
 #else
     return true;
@@ -1054,8 +972,7 @@ int main(int argc, char **argv)
     int preview_boot_style = -1;
     uint8_t preview_boot_progress = 50U;
     esp_bms_lvgl_page_t preview_page = ESP_BMS_LVGL_PAGE_BATTERY;
-    esp_bms_speed_dashboard_style_t preview_dashboard_style =
-        ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE;
+    uint8_t preview_dashboard_layout = ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
     const char *screenshot_path = NULL;
     bool preview_language_zh = true;
     for (int index = 1; index < argc; ++index) {
@@ -1089,12 +1006,12 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(argv[index], "--style") == 0 && index + 1 < argc) {
             const char *style = argv[++index];
-            if (strcmp(style, "s1000rr") == 0) {
-                preview_dashboard_style = ESP_BMS_SPEED_DASHBOARD_STYLE_S1000RR;
+            if (strcmp(style, "arc") == 0) {
+                preview_dashboard_layout = ESP_BMS_INSTRUMENT_LAYOUT_ARC;
             } else if (strcmp(style, "controller") == 0) {
-                preview_dashboard_style = ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER;
-            } else if (strcmp(style, "fireblade") == 0) {
-                preview_dashboard_style = ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE;
+                preview_dashboard_layout = ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
+            } else if (strcmp(style, "bar") == 0) {
+                preview_dashboard_layout = ESP_BMS_INSTRUMENT_LAYOUT_BAR;
             } else {
                 fprintf(stderr, "未知仪表风格: %s\n", style);
                 return 2;
@@ -1102,11 +1019,11 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[index], "--boot") == 0 && index + 1 < argc) {
             const char *style = argv[++index];
             if (strcmp(style, "charge") == 0) {
-                preview_boot_style = ESP_BMS_BOOT_ANIMATION_CHARGE;
-            } else if (strcmp(style, "gauge") == 0 || strcmp(style, "bmw") == 0) {
-                preview_boot_style = ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR;
-            } else if (strcmp(style, "honda") == 0) {
-                preview_boot_style = ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
+                preview_boot_style = ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
+            } else if (strcmp(style, "arc") == 0) {
+                preview_boot_style = ESP_BMS_INSTRUMENT_LAYOUT_ARC;
+            } else if (strcmp(style, "bar") == 0) {
+                preview_boot_style = ESP_BMS_INSTRUMENT_LAYOUT_BAR;
             } else {
                 fprintf(stderr, "未知启动动画: %s\n", style);
                 return 2;
@@ -1150,7 +1067,7 @@ int main(int argc, char **argv)
     };
     s_preview_language_zh = preview_language_zh;
     init_snapshot(&app);
-    app.snapshot.speed_dashboard_style = preview_dashboard_style;
+    app.snapshot.instrument_theme = simulator_instrument_theme(preview_dashboard_layout);
     refresh_speed_snapshot(&app);
 
     lv_init();
@@ -1179,7 +1096,7 @@ int main(int argc, char **argv)
     }
     bool boot_preview_active = false;
     if (preview_boot_style >= 0) {
-        app.snapshot.boot_animation_style = (uint8_t)preview_boot_style;
+        app.snapshot.instrument_theme = simulator_instrument_theme((uint8_t)preview_boot_style);
         if (esp_bms_lvgl_ui_boot_start(&app.snapshot) != ESP_OK ||
             esp_bms_lvgl_ui_boot_update(preview_boot_progress,
                                         preview_boot_progress >= 90U
@@ -1300,15 +1217,7 @@ int main(int argc, char **argv)
                frame);
         if (!screenshot_path) {
             puts("GPS/controller capability matrix: passed");
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-            puts("boot animations: charge + S1000RR sweep + Fireblade sweep passed");
-            printf("fireblade stress updates: %u\n", stress_updates);
-            if (stress_updates != 300U) {
-                run_ok = false;
-            }
-#else
-            puts("boot animations: charge + S1000RR sweep passed");
-#endif
+            puts("boot animations and instrument themes: charge, arc, bar, fallback passed");
         }
         printf("remaining range: %u km (%s)\n",
                app.snapshot.remaining_range_km,

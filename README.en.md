@@ -34,7 +34,7 @@ The [hardware directory](./hardware/README.md) contains EasyEDA projects, Gerber
     </td>
   </tr>
   <tr>
-    <th>BMW S1000RR Dashboard</th>
+    <th>Earlier BMW S1000RR Dashboard</th>
     <th>Controller Data</th>
   </tr>
   <tr>
@@ -48,7 +48,7 @@ The [hardware directory](./hardware/README.md) contains EasyEDA projects, Gerber
     </td>
   </tr>
   <tr>
-    <th colspan="2">Honda Fireblade Dashboard</th>
+    <th colspan="2">Earlier Honda Fireblade Dashboard</th>
   </tr>
   <tr>
     <td align="center" colspan="2">
@@ -148,7 +148,7 @@ Dependency versions, partitions, diagnostic images, and platform build commands 
 
 ## 🚀 Configure, Build, and Flash
 
-`start.sh` (Linux/macOS) and `start.cmd` (Windows) are the unified firmware configurator. Run `doctor` first; running without arguments starts guided configuration. `--dashboards` accepts `s1000rr`, `controller`, or `fireblade`, and `--modules` includes only the modules you need.
+`start.sh` (Linux/macOS) and `start.cmd` (Windows) are the unified firmware configurator. Run `doctor` first; running without arguments starts guided configuration. `--dashboards controller` selects the built-in controller instrument, and `--modules` includes only the modules you need. Download BMW S1000RR and Honda Fireblade style themes from the Instrument card in the app’s Vehicle Settings. Apply a theme over ESP32 Wi-Fi to use it for the live instrument and the next startup animation. The installed theme is retained after a restart.
 
 Linux/macOS:
 
@@ -157,17 +157,17 @@ Linux/macOS:
 ./start.sh doctor
 ./start.sh install-idf --dir /vol1/1000/toolchains/esp-idf-v6.0.2
 
-# Guided configuration, or validate/save a Fireblade + BMS + controller profile
+# Guided configuration, or validate/save a controller instrument and BMS profile
 ./start.sh
-./start.sh validate --profile fireblade --modules bms,controller --dashboards fireblade
-./start.sh configure --profile fireblade --modules bms,controller --dashboards fireblade
+./start.sh validate --profile controller-bms --modules bms,controller --dashboards controller
+./start.sh configure --profile controller-bms --modules bms,controller --dashboards controller
 
 # Write the profile and build in an isolated directory; cloud builds only dispatch a workflow
-./start.sh build-local --profile fireblade --modules bms,controller --dashboards fireblade
-./start.sh build-cloud --profile fireblade --modules bms,controller --dashboards fireblade
+./start.sh build-local --profile controller-bms --modules bms,controller --dashboards controller
+./start.sh build-cloud --profile controller-bms --modules bms,controller --dashboards controller
 ```
 
-On Windows, use the same arguments with `.\start.cmd`, for example `.\start.cmd doctor`, `.\start.cmd`, or `.\start.cmd build-local --profile fireblade --modules bms,controller --dashboards fireblade`. For a first setup, run `.\start.cmd install-idf --dir C:\esp\esp-idf-v6.0.2`. On this Linux host, the shared ESP-IDF is `/vol1/1000/toolchains/esp-idf-v6.0.2` and its tool cache is `/vol1/1000/toolchains/.espressif-v6.0.2`.
+On Windows, use the same arguments with `.\start.cmd`, for example `.\start.cmd doctor`, `.\start.cmd`, or `.\start.cmd build-local --profile controller-bms --modules bms,controller --dashboards controller`. For a first setup, run `.\start.cmd install-idf --dir C:\esp\esp-idf-v6.0.2`. On this Linux host, the shared ESP-IDF is `/vol1/1000/toolchains/esp-idf-v6.0.2` and its tool cache is `/vol1/1000/toolchains/.espressif-v6.0.2`.
 
 Linux local serial:
 

@@ -472,52 +472,41 @@ static void create_controller_dashboard(void)
 }
 #endif
 
-void speed_dashboard_style_apply(const esp_bms_dashboard_snapshot_t *snapshot)
+static void dashboard_instrument_apply(const esp_bms_dashboard_snapshot_t *snapshot)
 {
-    if (!snapshot || !dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_GPS)) {
-        return;
-    }
-
-    const esp_bms_speed_dashboard_style_t style =
-        speed_dashboard_style_from_snapshot(snapshot);
-    const bool controller_monitor = style == ESP_BMS_SPEED_DASHBOARD_STYLE_CONTROLLER;
-    const bool honda_fireblade = style == ESP_BMS_SPEED_DASHBOARD_STYLE_HONDA_FIREBLADE;
+    bool themed = instrument_theme_available(&snapshot->instrument_theme);
 #if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
-    if (controller_monitor && !s_ui.controller_page) {
+    if (!themed && !s_ui.controller_page) {
         s_ui.controller_page = lv_obj_create(s_ui.gps_page);
         clear_style(s_ui.controller_page);
         lv_obj_set_pos(s_ui.controller_page, 0, 0);
         lv_obj_set_size(s_ui.controller_page, s_ui.width, s_ui.height);
         lv_obj_set_style_bg_color(s_ui.controller_page, COLOR_DASHBOARD_BG, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(s_ui.controller_page, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_clear_flag(s_ui.controller_page,
-                          LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(s_ui.controller_page, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         create_controller_dashboard();
     }
+#else
+    themed = true;
 #endif
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-    if (honda_fireblade && !s_ui.fireblade_page) {
-        create_fireblade_dashboard();
+    if (themed) {
+        if (!s_ui.instrument_dashboard.object) {
+            instrument_view_create(&s_ui.instrument_dashboard, s_ui.gps_page);
+        }
+        instrument_view_update(&s_ui.instrument_dashboard, snapshot);
     }
-#endif
-
-    set_obj_hidden(s_ui.speed_static_background, controller_monitor || honda_fireblade);
-    set_obj_hidden(s_ui.speed_art, controller_monitor || honda_fireblade);
-#if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
-    set_obj_hidden(s_ui.controller_page, !controller_monitor);
-#endif
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-    set_obj_hidden(s_ui.fireblade_page, !honda_fireblade);
-#endif
-#if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
-    if (controller_monitor && s_ui.controller_page) {
-        lv_obj_move_foreground(s_ui.controller_page);
-    }
-#endif
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-    if (honda_fireblade && s_ui.fireblade_page) {
-        lv_obj_move_foreground(s_ui.fireblade_page);
-    }
-#endif
+    set_obj_hidden(s_ui.instrument_dashboard.object, !themed);
+    set_obj_hidden(s_ui.controller_page, themed);
 }
 
+void create_gps_dashboard(void)
+{
+    dashboard_instrument_apply(&s_ui.last_snapshot);
+}
+
+void speed_dashboard_style_apply(const esp_bms_dashboard_snapshot_t *snapshot)
+{
+    if (snapshot && dashboard_page_content_ready(ESP_BMS_LVGL_PAGE_GPS)) {
+        dashboard_instrument_apply(snapshot);
+    }
+}
