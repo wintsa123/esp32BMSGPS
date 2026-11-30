@@ -1,6 +1,6 @@
 # iOS IPA 自签分发
 
-本仓的 iPhone 工程位于 `ios-cast/ESPCast.xcodeproj`，共享 scheme 为 `ESPCast`。首版支持从局域网读取 ESP 仪表主题、下载主题并应用到 ESP，以及恢复默认主题。连接 ESP 的 Wi-Fi 后，在 App 中输入设备的 IPv4 地址和可选端口。
+本仓的 iPhone 工程位于 `ios-cast/ESPCast.xcodeproj`，共享 scheme 为 `ESPCast`。首版在「两轮智控 → 车辆设置 → 仪表」提供主题市场。连接 ESP 的 Wi-Fi 后可输入设备的 IPv4 地址和可选端口，再读取当前主题、下载并应用主题或恢复默认。
 
 ## CI 与发布
 

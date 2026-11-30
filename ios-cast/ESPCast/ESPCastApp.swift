@@ -7,7 +7,28 @@ struct ESPCastApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MarketView(model: model)
+            VehicleSettingsView(model: model)
+        }
+    }
+}
+
+@MainActor
+private struct VehicleSettingsView: View {
+    @ObservedObject var model: MarketModel
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("车辆设置") {
+                    NavigationLink {
+                        MarketView(model: model)
+                    } label: {
+                        Label("仪表主题", systemImage: "speedometer")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("两轮智控")
         }
     }
 }
@@ -18,13 +39,16 @@ private struct MarketView: View {
     @FocusState private var editingAddress: Bool
 
     var body: some View {
-        NavigationStack {
-            Form {
-                deviceSection
-                marketSection
+        Form {
+            deviceSection
+            marketSection
+        }
+        .navigationTitle("仪表主题市场")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if model.catalog == nil {
+                await model.loadCatalog()
             }
-            .navigationTitle("仪表主题市场")
-            .task { await model.loadCatalog() }
         }
     }
 
