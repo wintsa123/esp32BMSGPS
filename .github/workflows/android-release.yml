@@ -1,0 +1,215 @@
+name: Android CI and release
+
+on:
+  pull_request:
+    paths:
+      - 'android-cast/**'
+      - '.github/workflows/android-release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'android-cast/**'
+      - '.github/workflows/android-release.yml'
+    tags: ['android-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+      - name: Check release tag
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          TAG_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG_CREATED" == true ]]
+          [[ "$TAG" =~ ^android-v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+      - name: Checkout released Dashboard
+        uses: actions/checkout@v4
+        with:
+          repository: wintsa123/espBmsSetting
+          ref: updates
+          path: dashboard-release
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.2'
+      - name: Build APK and test
+        run: |
+          set -euo pipefail
+          git -C dashboard-release rev-parse HEAD
+          mkdir dashboard-dist
+          git -c core.autocrlf=false -C dashboard-release archive HEAD | tar -x --exclude=.publication.json -C dashboard-dist
+          gradle --no-daemon -p android-cast :app:testDebugUnitTest :app:assembleRelease \
+            -PdashboardDist="$GITHUB_WORKSPACE/dashboard-dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned
+          if-no-files-found: error
+          path: |
+            android-cast/app/build/outputs/apk/release/app-release-unsigned.apk
+            android-cast/app/build/outputs/apk/release/output-metadata.json
+            dashboard-dist/apk/latest.json
+
+  distribute:
+    if: github.repository == 'wintsa123/esp32BMSGPS' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: android-production
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      EXPECTED_CERT: 37434561c3217e5ff43ae6a705dd17679cbd8918a3795dc05d41229ae369d05e
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-unsigned
+          path: build-input
+      - name: Install Android signing tools
+        run: sdkmanager 'build-tools;35.0.0'
+      - name: Read and validate build metadata
+        id: version
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          metadata = json.loads(Path('build-input/android-cast/app/build/outputs/apk/release/output-metadata.json').read_text())
+          assert metadata['applicationId'] == 'com.fuckingbms.cast'
+          entry, = metadata['elements']
+          assert entry['outputFile'] == 'app-release-unsigned.apk'
+          assert 'android-v' + entry['versionName'] == os.environ['TAG'], 'APK and tag versions differ'
+          current = json.loads(Path('build-input/dashboard-dist/apk/latest.json').read_text())
+          code = entry['versionCode']
+          assert type(code) is int and code > 0
+          assert code >= current['versionCode'], 'APK versionCode is older than the distributed APK'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print(f'code={code}', file=out)
+              print(f'current={current["versionCode"]}', file=out)
+          PY
+      - name: Locate release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft > release-state; then
+            if [[ "$(cat release-state)" == true ]]; then state=draft; else state=published; fi
+          else
+            state=missing
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Sign APK
+        if: steps.release.outputs.state != 'published'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          CURRENT_CODE: ${{ steps.version.outputs.current }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_CODE" -gt "$CURRENT_CODE" ]] || { echo 'Increase versionCode before publishing'; exit 1; }
+          for key in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            [[ -n "${!key}" ]] || { echo "Missing environment secret $key"; exit 1; }
+          done
+          umask 077
+          keystore=$(mktemp)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          mkdir release
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out release/two-wheel-control.apk \
+            build-input/android-cast/app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          apk = Path('release/two-wheel-control.apk')
+          code = int(os.environ['VERSION_CODE'])
+          manifest = {
+              'versionCode': code,
+              'versionName': os.environ['TAG'].removeprefix('android-v'),
+              'url': f'/apk/two-wheel-control-{code}.apk',
+              'size': apk.stat().st_size,
+              'sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
+          }
+          Path('release/apk-latest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          PY
+      - name: Download previously published release
+        if: steps.release.outputs.state == 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" --dir release \
+            --pattern two-wheel-control.apk --pattern apk-latest.json
+      - name: Verify signed APK and update manifest
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=release/two-wheel-control.apk
+          certs=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+          [[ "$certs" == "$EXPECTED_CERT" ]] || { echo 'APK certificate differs from the distributed app'; exit 1; }
+          "$tools/aapt2" dump badging "$apk" > badging.txt
+          version=${TAG#android-v}
+          grep -Fq "package: name='com.fuckingbms.cast' versionCode='$VERSION_CODE' versionName='$version'" badging.txt
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          apk = Path('release/two-wheel-control.apk')
+          code = int(os.environ['VERSION_CODE'])
+          manifest = json.loads(Path('release/apk-latest.json').read_text())
+          assert manifest['versionCode'] == code
+          assert manifest['versionName'] == os.environ['TAG'].removeprefix('android-v')
+          assert manifest['url'] == f'/apk/two-wheel-control-{code}.apk'
+          assert manifest['size'] == apk.stat().st_size
+          assert manifest['sha256'] == hashlib.sha256(apk.read_bytes()).hexdigest()
+          PY
+      - name: Publish GitHub release
+        if: steps.release.outputs.state != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_STATE: ${{ steps.release.outputs.state }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_STATE" == missing ]]; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --latest=false --title "两轮智控 Android ${TAG#android-v}" --generate-notes
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber release/two-wheel-control.apk release/apk-latest.json
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+      - name: Request website and GitHub mirror update
+        env:
+          GH_TOKEN: ${{ secrets.DASHBOARD_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo 'Missing environment secret DASHBOARD_RELEASE_TOKEN'; exit 1; }
+          jq -n --arg tag "$TAG" '{event_type:"android-release",client_payload:{tag:$tag}}' |
+            gh api --method POST repos/wintsa123/espBmsSetting/dispatches --input -
