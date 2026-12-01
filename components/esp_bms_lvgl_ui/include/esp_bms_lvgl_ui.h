@@ -488,9 +488,10 @@ bool esp_bms_lvgl_ui_companion_phone_volume_ack(uint32_t session, uint32_t id);
 esp_err_t esp_bms_lvgl_ui_companion(unsigned slot, const char *operation,
                                     uint32_t frame, uint16_t width, uint16_t height,
                                     size_t offset, const uint8_t *data, size_t length);
-/* 0=start, 1=row, 2=commit, 3=playback. Caller holds the LVGL bridge lock.
+/* 0=start, 1=row, 2=commit, 3=playback, 4=progress. Caller holds the LVGL bridge lock.
  * Row fields: 0=title, 1=artist. Retired field 2 is discarded. Send dimensions at offset 0.
- * Start/playback fields: 0=unknown, 1=paused/stopped, 2=playing. */
+ * Start/playback/progress fields: 0=unknown, 1=paused/stopped, 2=playing.
+ * Progress payload is little-endian uint32 position_ms followed by uint32 duration_ms. */
 esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint32_t track,
                                         uint16_t width, uint16_t height, uint32_t offset,
                                         const uint8_t *data, size_t length);

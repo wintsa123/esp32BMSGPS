@@ -55,7 +55,7 @@ static bool runtime_companion_info(char *json, size_t length, uint32_t ble_sessi
         snprintf(capability, sizeof(capability), ",\"http_chunk_bytes\":%u", COMPANION_HTTP_CHUNK_BYTES);
     }
     const int n = snprintf(json, length,
-        "{\"version\":1,\"boot_id\":%lu,\"action_id\":%lu,\"action\":%lu,\"page\":%d,\"width\":%d,\"height\":%d,\"music_height\":%d,\"music_rows\":true,\"encoding\":\"rle4\",\"chunk_bytes\":%u%s}",
+        "{\"version\":1,\"boot_id\":%lu,\"action_id\":%lu,\"action\":%lu,\"page\":%d,\"width\":%d,\"height\":%d,\"music_height\":%d,\"music_rows\":true,\"music_progress\":true,\"encoding\":\"rle4\",\"chunk_bytes\":%u%s}",
         (unsigned long)boot_id, (unsigned long)action_id, (unsigned long)action, page, width, height,
         height > 120 ? height - 120 : 0, COMPANION_CHUNK_BYTES, capability);
     return n > 0 && (size_t)n < length;

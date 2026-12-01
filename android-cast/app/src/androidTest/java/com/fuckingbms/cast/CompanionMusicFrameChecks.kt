@@ -33,7 +33,8 @@ internal object CompanionMusicFrameChecks {
 
     fun run(instrumentation: Instrumentation, useHid: Boolean) {
         checkLayout()
-        checkReplacement(instrumentation, useHid)
+        checkReplacement(instrumentation, useHid, supportsProgress = true)
+        checkReplacement(instrumentation, useHid, supportsProgress = false)
     }
 
     fun checkMediaRows(playing: CompanionMusic.State, paused: CompanionMusic.State) {
@@ -47,6 +48,9 @@ internal object CompanionMusicFrameChecks {
             val artist = row(track, fields[1], playing.artist, width, height)
             check(title.pixels.isNotEmpty() && artist.pixels.isNotEmpty())
             check(MusicPacket.parse(rows.playback(track, pausedCode)).let { it.op == 3 && it.field == 1 && it.track == track })
+            check(MusicPacket.parse(rows.progress(track, playingCode, playing.positionMs, playing.durationMs)).let {
+                it.op == 4 && it.field == playingCode && it.track == track && it.payload.size == 8
+            })
             check(row(track, CompanionMusicRows.Field.ARTIST, "", width, height).let { it.packets == 1 && it.pixels.isEmpty() })
         }
     }
@@ -86,14 +90,17 @@ internal object CompanionMusicFrameChecks {
         return rendered
     }
 
-    private fun checkReplacement(instrumentation: Instrumentation, useHid: Boolean) {
+    private fun checkReplacement(instrumentation: Instrumentation, useHid: Boolean, supportsProgress: Boolean) {
         val context = instrumentation.targetContext
         val prefs = context.getSharedPreferences("companion", Context.MODE_PRIVATE)
         val oldHost = prefs.getString("wifi_host", null)
         val oldAction = prefs.getString("last_action", null)
         val handler = Handler(Looper.getMainLooper())
         val calls = AtomicInteger()
-        val expected = CompanionMusic.State("手机切歌", "演示歌手", CompanionMusic.Playback.PLAYING)
+        val expected = CompanionMusic.State(
+            title = "手机切歌", artist = "演示歌手", playback = CompanionMusic.Playback.PLAYING,
+            durationMs = 120_000,
+        )
         val stale = expected.copy(title = "面板切歌")
         val original = expected.copy(title = "这是用于验证往返滚动的完整中文歌名".repeat(3) + "尾音")
         val service = Intent(context, CompanionService::class.java)
@@ -101,6 +108,7 @@ internal object CompanionMusicFrameChecks {
         fun publish(state: CompanionMusic.State, id: String) {
             session.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, state.artist).putString(MediaMetadata.METADATA_KEY_MEDIA_ID, id)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs)
                 .putString("android.media.metadata.LYRICS", "[00:00]播放器提供的歌词").build())
         }
         instrumentation.runOnMainSync {
@@ -113,14 +121,14 @@ internal object CompanionMusicFrameChecks {
                     }
                 }, handler)
                 setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_SKIP_TO_NEXT)
-                    .setState(PlaybackState.STATE_PLAYING, 0L, 0f).build())
+                    .setState(PlaybackState.STATE_PLAYING, 10_000L, 1f).build())
                 isActive = true
             }
             publish(original, "original")
         }
         try {
             check(CompanionMusic.hasAccess(context)) { "Grant the notification listener access before running this check" }
-            TestPanel(useHid) {
+            TestPanel(useHid, supportsProgress) {
                 // 模拟系统把 HID 媒体键交给当前播放器。
                 val controller = MediaController(context, session.sessionToken)
                 check(controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT)))
@@ -133,7 +141,10 @@ internal object CompanionMusicFrameChecks {
                     row(1, fields[field], text)
                 }
                 val final = panel.await("the final phone track") { snapshot ->
-                    snapshot.playback == 2 && expectedRows.indices.all { field ->
+                    snapshot.playback == 2 &&
+                        (if (supportsProgress) snapshot.durationMs == 120_000L &&
+                            snapshot.positionMs in 10_000L..30_000L else snapshot.durationMs == 0L) &&
+                        expectedRows.indices.all { field ->
                         snapshot.rows[field]?.pixels?.contentEquals(expectedRows[field].pixels) == true
                     }
                 }
@@ -144,12 +155,30 @@ internal object CompanionMusicFrameChecks {
                 val commits = panel.commits
                 instrumentation.runOnMainSync {
                     session.setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_SKIP_TO_NEXT)
-                        .setState(PlaybackState.STATE_PAUSED, 0L, 0f).build())
+                        .setState(PlaybackState.STATE_PAUSED, 30_000L, 0f).build())
                 }
-                panel.await("a playback update for the committed track") { snapshot ->
-                    snapshot.id == final.id && snapshot.playback == 1
+                val paused = panel.await("a paused playback update") { snapshot ->
+                    snapshot.id == final.id && snapshot.playback == 1 &&
+                        (if (supportsProgress) snapshot.positionMs in 29_900L..30_100L else snapshot.durationMs == 0L)
                 }
-                check(panel.commits == commits) { "Playback updates must reuse the committed track" }
+                if (supportsProgress) {
+                    SystemClock.sleep(900)
+                    check(panel.latestProgress.first == paused.positionMs) { "A paused playhead continued to advance" }
+                    instrumentation.runOnMainSync {
+                        session.setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_SKIP_TO_NEXT)
+                            .setState(PlaybackState.STATE_PAUSED, 5_000L, 0f).build())
+                    }
+                    val seeked = panel.await("a backward seek update") { snapshot ->
+                        snapshot.id == final.id && snapshot.playback == 1 && snapshot.positionMs in 4_900L..5_100L
+                    }
+                    check(panel.commits == commits && seeked.durationMs == 120_000L) {
+                        "Progress and seek updates must reuse the committed track"
+                    }
+                } else {
+                    check(panel.commits == commits && !panel.progressPacketReceived) {
+                        "Old firmware must receive no progress packets"
+                    }
+                }
 
             }
         } finally {
@@ -178,10 +207,11 @@ internal object CompanionMusicFrameChecks {
                     else check(packet.width in 2..4096 && packet.width % 2 == 0 && packet.height > 0 &&
                         packet.width * packet.height <= 153600)
                 } else {
-                    check(packet.width == 0 && packet.height == 0 && packet.offset == 0 && packet.payload.isEmpty())
+                    check(packet.width == 0 && packet.height == 0 && packet.offset == 0)
                     when (packet.op) {
-                        0, 3 -> check(packet.field in 0..2)
+                        0, 3 -> check(packet.field in 0..2 && packet.payload.isEmpty())
                         2 -> check(packet.field == 0)
+                        4 -> check(packet.field in 0..2 && packet.payload.size == 8)
                         else -> error("Invalid music operation ${packet.op}")
                     }
                 }
@@ -226,9 +256,18 @@ internal object CompanionMusicFrameChecks {
         }
     }
 
-    private class TestPanel(private val useHid: Boolean, private val sendMediaKey: () -> Unit) : AutoCloseable {
-        data class Snapshot(val id: Int, val playback: Int, val rows: Map<Int, RenderedRow>)
-        private class Track(val id: Int, var playback: Int) {
+    private class TestPanel(
+        private val useHid: Boolean,
+        private val supportsProgress: Boolean,
+        private val sendMediaKey: () -> Unit,
+    ) : AutoCloseable {
+        data class Snapshot(
+            val id: Int, val playback: Int, val rows: Map<Int, RenderedRow>,
+            val positionMs: Long, val durationMs: Long,
+        )
+        private class Track(
+            val id: Int, var playback: Int, var positionMs: Long = 0L, var durationMs: Long = 0L,
+        ) {
             val pending = mutableMapOf<Int, IncomingRow>()
             val rows = mutableMapOf<Int, RenderedRow>()
         }
@@ -247,6 +286,8 @@ internal object CompanionMusicFrameChecks {
         @Volatile var oldCommitted = false; private set
         @Volatile var maxPayloadBytes = 0; private set
         @Volatile var commits = 0; private set
+        @Volatile var latestProgress: Pair<Long, Long> = 0L to 0L; private set
+        @Volatile var progressPacketReceived = false; private set
         @Volatile var failure: Throwable? = null; private set
 
         private val worker = thread(isDaemon = true, name = "companion-test-panel") {
@@ -305,7 +346,7 @@ internal object CompanionMusicFrameChecks {
 
         private fun info(): String {
             val action = if (actionPending && !acked) 1 else 0
-            return """{"version":1,"encoding":"rle4","width":480,"height":320,"music_height":200,"page":$page,"boot_id":1,"music_rows":true,"chunk_bytes":128,"http_chunk_bytes":1024,"action_id":$action,"action":${action * 3}}"""
+            return """{"version":1,"encoding":"rle4","width":480,"height":320,"music_height":200,"page":$page,"boot_id":1,"music_rows":true,"music_progress":$supportsProgress,"chunk_bytes":128,"http_chunk_bytes":1024,"action_id":$action,"action":${action * 3}}"""
         }
 
         private fun handleControl(body: JSONObject) {
@@ -373,11 +414,23 @@ internal object CompanionMusicFrameChecks {
                     track.playback = packet.field
                     emit(track)
                 }
+                4 -> {
+                    check(supportsProgress) { "Client sent a progress packet to firmware without progress support" }
+                    val track = checkNotNull(shown)
+                    check(track.id == packet.track)
+                    val payload = ByteBuffer.wrap(packet.payload).order(ByteOrder.LITTLE_ENDIAN)
+                    track.positionMs = payload.int.toLong() and 0xffff_ffffL
+                    track.durationMs = payload.int.toLong() and 0xffff_ffffL
+                    track.playback = packet.field
+                    latestProgress = track.positionMs to track.durationMs
+                    progressPacketReceived = true
+                    emit(track)
+                }
             }
         }
 
         private fun emit(track: Track) {
-            updates.add(Snapshot(track.id, track.playback, track.rows.toMap()))
+            updates.add(Snapshot(track.id, track.playback, track.rows.toMap(), track.positionMs, track.durationMs))
         }
 
         fun openMusicManually() {

@@ -19,6 +19,7 @@ internal object CompanionMusicRows {
     private const val ROW = 1
     private const val COMMIT = 2
     private const val PLAYBACK = 3
+    private const val PROGRESS = 4
     private const val HEADER_BYTES = 14
     private const val MAX_PAYLOAD = 494
     private const val MAX_TITLE_WIDTH = 2048
@@ -47,6 +48,14 @@ internal object CompanionMusicRows {
     fun start(track: Int, playback: Int): ByteArray = packet(START, playback, track)
     fun commit(track: Int): ByteArray = packet(COMMIT, 0, track)
     fun playback(track: Int, playback: Int): ByteArray = packet(PLAYBACK, playback, track)
+
+    fun progress(track: Int, playback: Int, positionMs: Long, durationMs: Long): ByteArray {
+        val duration = durationMs.coerceIn(0L, Int.MAX_VALUE.toLong())
+        val position = positionMs.coerceIn(0L, duration)
+        val payload = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(position.toInt()).putInt(duration.toInt()).array()
+        return packet(PROGRESS, playback, track, payload = payload, payloadBytes = payload.size)
+    }
 
     fun writeRow(
         track: Int, field: Field, panelWidth: Int, musicHeight: Int, text: String, send: (ByteArray) -> Unit,

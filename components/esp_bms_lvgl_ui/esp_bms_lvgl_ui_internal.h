@@ -1049,3 +1049,4 @@ esp_err_t esp_bms_lvgl_ui_boot_finish(const esp_bms_dashboard_snapshot_t *snapsh
 
 void companion_music_control_event(lv_event_t *event);
 bool companion_music_playing(bool *playing);
+bool companion_music_progress(uint32_t *position_ms, uint32_t *duration_ms);

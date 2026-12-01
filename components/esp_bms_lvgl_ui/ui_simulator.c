@@ -316,7 +316,7 @@ static bool simulator_music_marquee_smoke(void)
         esp_bms_lvgl_ui_companion_music(1, 0, track, width, height, 0, title, 1) != ESP_OK ||
         esp_bms_lvgl_ui_companion_music(1, 1, track, 0, 0, 0, NULL, 0) != ESP_OK ||
         esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) != ESP_ERR_INVALID_STATE ||
-        lv_obj_get_child(s_ui.music_page, -1) != old_page || lv_obj_get_child_count(old_page) != 4 ||
+        lv_obj_get_child(s_ui.music_page, -1) != old_page || lv_obj_get_child_count(old_page) != 7 ||
         esp_bms_lvgl_ui_companion_music(1, 0, track, width + 2U, height, 1, title + 1, 2) != ESP_ERR_INVALID_ARG ||
         esp_bms_lvgl_ui_companion_music(1, 0, track, width, height, 1, title + 1, 2) != ESP_OK ||
         esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) != ESP_OK) {
@@ -328,14 +328,14 @@ static bool simulator_music_marquee_smoke(void)
     if (!strip || !lv_obj_check_type(strip, &lv_image_class)) return false;
     lv_obj_update_layout(clip);
     const lv_anim_t *anim = lv_anim_get(strip, NULL);
-    if (lv_obj_get_child_count(view) != 3 || !anim || anim->end_value != -(int32_t)(width - viewport) ||
+    if (lv_obj_get_child_count(view) != 6 || !anim || anim->end_value != -(int32_t)(width - viewport) ||
         anim->reverse_duration == 0 || lv_obj_get_width(clip) != viewport || lv_obj_get_height(clip) != height ||
         lv_obj_get_y(clip) != (s_ui.height - 120) * 17 / 100 || lv_obj_has_flag(clip, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
         return false;
     }
     lv_obj_set_x(strip, -10);
     if (esp_bms_lvgl_ui_companion_music(1, 2, track, 10, 1, 0, line, sizeof(line)) != ESP_OK ||
-        lv_obj_get_child_count(view) != 3 || lv_obj_get_child(view, 2) != clip) return false;
+        lv_obj_get_child_count(view) != 6 || lv_obj_get_child(view, -1) != clip) return false;
     lv_obj_update_layout(clip);
     if (lv_obj_get_x(strip) != -10 || lv_anim_get(strip, NULL) != anim) return false;
 
@@ -344,9 +344,9 @@ static bool simulator_music_marquee_smoke(void)
     move_to_page(ESP_BMS_LVGL_PAGE_MUSIC, false);
     if (esp_bms_lvgl_ui_companion_music(3, 2, track, 0, 0, 0, NULL, 0) != ESP_OK) return false;
     view = lv_obj_get_child(s_ui.music_page, -1);
-    clip = lv_obj_get_child(view, 2);
+    clip = lv_obj_get_child(view, -1);
     strip = lv_obj_get_child(clip, 0);
-    if (!strip || !lv_anim_get(strip, NULL) || lv_obj_get_child_count(view) != 3) return false;
+    if (!strip || !lv_anim_get(strip, NULL) || lv_obj_get_child_count(view) != 6) return false;
 
     /* A short title replaces the animated one at commit. */
     if (esp_bms_lvgl_ui_companion_music(0, 2, track + 1, 0, 0, 0, NULL, 0) != ESP_OK ||
@@ -355,7 +355,7 @@ static bool simulator_music_marquee_smoke(void)
         esp_bms_lvgl_ui_companion_music(2, 0, track + 1, 0, 0, 0, NULL, 0) != ESP_OK) return false;
     clip = lv_obj_get_child(view, -1);
     strip = lv_obj_get_child(clip, 0);
-    return lv_obj_get_child_count(view) == 3 && strip && lv_obj_check_type(strip, &lv_image_class) &&
+    return lv_obj_get_child_count(view) == 6 && strip && lv_obj_check_type(strip, &lv_image_class) &&
            !lv_anim_get(strip, NULL);
 }
 
@@ -398,6 +398,47 @@ static bool simulator_music_lifetime_smoke(void)
     ok = ok && esp_bms_lvgl_ui_companion(0, "ping", 0, 0, 0, 0, NULL, 0) == ESP_OK &&
          esp_bms_lvgl_ui_companion_music(3, 2, 1, 0, 0, 0, NULL, 0) == ESP_ERR_INVALID_STATE;
     s_ui.width = saved_width;
+    return ok;
+}
+
+static bool simulator_music_progress_smoke(void)
+{
+    const lv_tick_get_cb_t saved_clock = lv_tick_get_cb();
+    static const uint8_t title[] = { 0x1b };
+    static const uint8_t progress[] = { 0x10, 0x27, 0, 0, 0xc0, 0xd4, 1, 0 };
+    static const uint8_t seek[] = { 0x88, 0x13, 0, 0, 0xc0, 0xd4, 1, 0 };
+    static const uint8_t no_duration[] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    const uint32_t track = 90U;
+    simulator_music_tick = lv_tick_get();
+    lv_tick_set_cb(simulator_music_get_tick);
+    uint32_t position = 0U, duration = 0U;
+    bool ok = esp_bms_lvgl_ui_companion_music(0, 2, track,
+                                               0, 0, 0, NULL, 0) == ESP_OK &&
+              esp_bms_lvgl_ui_companion_music(1, 0, track,
+                                               2, 1, 0, title, sizeof(title)) == ESP_OK &&
+              esp_bms_lvgl_ui_companion_music(1, 1, track,
+                                               0, 0, 0, NULL, 0) == ESP_OK &&
+              esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) == ESP_OK &&
+              esp_bms_lvgl_ui_companion_music(4, 2, track,
+                                               0, 0, 0, progress, sizeof(progress)) == ESP_OK &&
+              companion_music_progress(&position, &duration) && position == 10000U && duration == 120000U &&
+              simulator_tree_has_label(s_ui.music_page, "0:10") &&
+              simulator_tree_has_label(s_ui.music_page, "2:00");
+    simulator_music_tick += 2500U;
+    ok = ok && companion_music_progress(&position, &duration) && position == 12500U && duration == 120000U;
+    ok = ok && esp_bms_lvgl_ui_companion_music(3, 1, track, 0, 0, 0, NULL, 0) == ESP_OK;
+    ok = ok && simulator_tree_has_label(s_ui.music_page, "0:12");
+    simulator_music_tick += 3000U;
+    ok = ok && companion_music_progress(&position, &duration) && position == 12500U && duration == 120000U;
+    ok = ok && esp_bms_lvgl_ui_companion_music(4, 1, track, 0, 0, 0,
+                                                seek, sizeof(seek)) == ESP_OK &&
+         companion_music_progress(&position, &duration) && position == 5000U && duration == 120000U &&
+         esp_bms_lvgl_ui_companion_music(4, 1, track, 0, 0, 0,
+                                         seek, sizeof(seek) - 1U) == ESP_ERR_INVALID_ARG &&
+         esp_bms_lvgl_ui_companion_music(4, 1, track, 0, 0, 0,
+                                         no_duration, sizeof(no_duration)) == ESP_OK &&
+         !companion_music_progress(&position, &duration);
+    lv_tick_set_cb(saved_clock);
     return ok;
 }
 
@@ -457,7 +498,8 @@ bool esp_bms_lvgl_ui_simulator_music_smoke(void)
         esp_bms_lvgl_ui_companion_action(&id, &action);
         ok = ok && id == 0;
     }
-    ok = ok && simulator_music_marquee_smoke() && simulator_music_lifetime_smoke();
+    ok = ok && simulator_music_marquee_smoke() && simulator_music_lifetime_smoke() &&
+         simulator_music_progress_smoke();
     const bool cleared = esp_bms_lvgl_ui_companion(0, "clear", 0, 0, 0, 0, NULL, 0) == ESP_OK;
     s_ui.last_snapshot.ble_media_hid_connected = saved_hid;
     s_ui.last_snapshot.ble_media_hid_suspended = saved_suspended;

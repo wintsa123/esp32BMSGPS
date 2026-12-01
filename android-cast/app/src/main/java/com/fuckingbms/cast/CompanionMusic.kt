@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -22,6 +23,9 @@ internal object CompanionMusic {
         val title: String = "",
         val artist: String = "",
         val playback: Playback = Playback.UNKNOWN,
+        val positionMs: Long = 0,
+        val durationMs: Long = 0,
+        val positionUpdatedAtMs: Long = 0,
         val packageName: String = "",
         val mediaId: String? = null,
         val sessionToken: MediaSession.Token? = null
@@ -138,9 +142,39 @@ internal object CompanionMusic {
             PlaybackState.STATE_STOPPED -> Playback.STOPPED
             else -> Playback.UNKNOWN
         }
-        return State(title = title, artist = artist, playback = playback, packageName = packageName,
+        val durationMs = runCatching { chosen.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L }
+            .getOrDefault(0L).coerceAtLeast(0L)
+        val playbackState = chosen.playback
+        val positionUpdatedAtMs = playbackState?.lastPositionUpdateTime?.coerceAtLeast(0L) ?: 0L
+        val positionMs = estimatedPositionMs(
+            playbackState?.position ?: 0L,
+            durationMs,
+            playback,
+            playbackState?.playbackSpeed ?: 0f,
+            positionUpdatedAtMs,
+            SystemClock.elapsedRealtime(),
+        )
+        return State(title = title, artist = artist, playback = playback, positionMs = positionMs,
+            durationMs = durationMs, positionUpdatedAtMs = positionUpdatedAtMs, packageName = packageName,
             mediaId = chosen.metadata?.text(MediaMetadata.METADATA_KEY_MEDIA_ID),
             sessionToken = chosen.controller.sessionToken).also { state = it }
+    }
+
+    internal fun estimatedPositionMs(
+        positionMs: Long,
+        durationMs: Long,
+        playback: Playback,
+        speed: Float,
+        updatedAtMs: Long,
+        nowMs: Long,
+    ): Long {
+        val duration = durationMs.coerceAtLeast(0L)
+        if (duration == 0L) return 0L
+        val base = positionMs.coerceIn(0L, duration)
+        if (positionMs < 0L || updatedAtMs <= 0L) return base
+        val elapsed = (nowMs - updatedAtMs).coerceAtLeast(0L)
+        val advance = if (playback == Playback.PLAYING && speed.isFinite()) elapsed.toDouble() * speed else 0.0
+        return (base.toDouble() + advance).coerceIn(0.0, duration.toDouble()).toLong()
     }
 
     fun control(action: String) {

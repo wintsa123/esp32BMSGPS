@@ -22,7 +22,7 @@ typedef struct {
 } companion_slot_t;
 
 typedef enum {
-    MUSIC_START, MUSIC_ROW, MUSIC_COMMIT, MUSIC_PLAYBACK,
+    MUSIC_START, MUSIC_ROW, MUSIC_COMMIT, MUSIC_PLAYBACK, MUSIC_PROGRESS,
 } music_operation_t;
 
 typedef enum {
@@ -50,8 +50,12 @@ typedef struct {
 static struct {
     music_row_t rows[MUSIC_ROW_COUNT];
     lv_obj_t *view;
+    lv_obj_t *progress_bar;
+    lv_obj_t *progress_elapsed;
+    lv_obj_t *progress_duration;
     uint32_t track, shown_track;
     uint32_t seen, pending_seen;
+    uint32_t position_ms, duration_ms, position_tick;
     int32_t width, height;
     uint8_t playback, pending_playback;
     bool staging;
@@ -323,6 +327,51 @@ static void music_rows_view_deleted(lv_event_t *event)
     *view = NULL;
 }
 
+static uint32_t music_rows_position_at(uint32_t now)
+{
+    if (music_rows.duration_ms == 0U) return 0U;
+    if (music_rows.playback != MUSIC_PLAYBACK_PLAYING) {
+        return LV_MIN(music_rows.position_ms, music_rows.duration_ms);
+    }
+    const uint64_t position = (uint64_t)music_rows.position_ms + (uint32_t)(now - music_rows.position_tick);
+    return (uint32_t)LV_MIN(position, music_rows.duration_ms);
+}
+
+bool companion_music_progress(uint32_t *position_ms, uint32_t *duration_ms)
+{
+    if (!music_rows.shown_track || music_rows.duration_ms == 0U) return false;
+    if (position_ms) *position_ms = music_rows_position_at(lv_tick_get());
+    if (duration_ms) *duration_ms = music_rows.duration_ms;
+    return true;
+}
+
+static void music_rows_progress_refresh(uint32_t now)
+{
+    if (!music_rows.progress_bar || !music_rows.progress_elapsed || !music_rows.progress_duration) return;
+    if (!music_rows.shown_track || music_rows.duration_ms == 0U) {
+        lv_obj_add_flag(music_rows.progress_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(music_rows.progress_elapsed, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(music_rows.progress_duration, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    const uint32_t position = music_rows_position_at(now);
+    lv_obj_remove_flag(music_rows.progress_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(music_rows.progress_elapsed, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(music_rows.progress_duration, LV_OBJ_FLAG_HIDDEN);
+    lv_bar_set_value(music_rows.progress_bar,
+                     (int32_t)((uint64_t)position * 1000U / music_rows.duration_ms), LV_ANIM_OFF);
+    char elapsed[12], duration[12];
+    const uint32_t elapsed_seconds = position / 1000U;
+    const uint32_t duration_seconds = music_rows.duration_ms / 1000U;
+    (void)snprintf(elapsed, sizeof(elapsed), "%lu:%02lu",
+                   (unsigned long)(elapsed_seconds / 60U), (unsigned long)(elapsed_seconds % 60U));
+    (void)snprintf(duration, sizeof(duration), "%lu:%02lu",
+                   (unsigned long)(duration_seconds / 60U), (unsigned long)(duration_seconds % 60U));
+    lv_label_set_text(music_rows.progress_elapsed, elapsed);
+    lv_label_set_text(music_rows.progress_duration, duration);
+}
+
 static void music_rows_setup_view(lv_obj_t *view)
 {
     clear_style(view);
@@ -382,11 +431,45 @@ static void music_rows_refresh(void)
         lv_obj_t *divider = panel(view, music_rows.width * 9 / 100, music_rows.height * 58 / 100,
                                   music_rows.width * 82 / 100, 2, lv_color_hex(palette[2] & 0xffffffU));
         lv_obj_remove_flag(divider, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+        music_rows.progress_bar = lv_bar_create(view);
+        music_rows.progress_elapsed = label(view, music_rows.width * 10 / 100,
+                                              music_rows.height * 78 / 100,
+                                              music_rows.width / 3, 20, &lv_font_montserrat_14);
+        music_rows.progress_duration = label(view, music_rows.width * 57 / 100,
+                                               music_rows.height * 78 / 100,
+                                               music_rows.width / 3, 20, &lv_font_montserrat_14);
+        if (music_rows.progress_bar && music_rows.progress_elapsed && music_rows.progress_duration) {
+            lv_obj_set_size(music_rows.progress_bar, music_rows.width * 80 / 100, 6);
+            lv_obj_set_pos(music_rows.progress_bar, music_rows.width * 10 / 100, music_rows.height * 72 / 100);
+            lv_obj_remove_flag(music_rows.progress_bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_bar_set_range(music_rows.progress_bar, 0, 1000);
+            lv_bar_set_value(music_rows.progress_bar, 0, LV_ANIM_OFF);
+            lv_obj_set_style_bg_color(music_rows.progress_bar, lv_color_hex(palette[2] & 0xffffffU), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(music_rows.progress_bar, LV_OPA_COVER, LV_PART_MAIN);
+            lv_obj_set_style_radius(music_rows.progress_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(music_rows.progress_bar, COLOR_BOOT_CYAN, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_opa(music_rows.progress_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+            lv_obj_set_style_radius(music_rows.progress_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+            lv_obj_set_style_text_color(music_rows.progress_elapsed,
+                                        lv_color_hex(palette[5] & 0xffffffU), LV_PART_MAIN);
+            lv_obj_set_style_text_color(music_rows.progress_duration,
+                                        lv_color_hex(palette[5] & 0xffffffU), LV_PART_MAIN);
+            lv_obj_set_style_text_align(music_rows.progress_duration, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+            lv_obj_add_event_cb(music_rows.progress_bar, music_rows_view_deleted, LV_EVENT_DELETE,
+                                &music_rows.progress_bar);
+            lv_obj_add_event_cb(music_rows.progress_elapsed, music_rows_view_deleted, LV_EVENT_DELETE,
+                                &music_rows.progress_elapsed);
+            lv_obj_add_event_cb(music_rows.progress_duration, music_rows_view_deleted, LV_EVENT_DELETE,
+                                &music_rows.progress_duration);
+        }
     }
     if (!music_rows_render(MUSIC_TITLE) || !music_rows_render(MUSIC_ARTIST)) {
         /* 标题和歌手必须在同一次刷新中显示。 */
         lv_obj_delete(music_rows.view);
+        return;
     }
+    music_rows_progress_refresh(lv_tick_get());
 }
 
 static void music_rows_publish(music_row_t *row)
@@ -503,8 +586,10 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
                                         uint16_t width, uint16_t height, uint32_t offset,
                                         const uint8_t *data, size_t length)
 {
-    if (!track || operation > MUSIC_PLAYBACK ||
-        (operation != MUSIC_ROW && (width || height || offset || length)) ||
+    if (!track || operation > MUSIC_PROGRESS ||
+        (operation != MUSIC_ROW && (width || height || offset)) ||
+        (operation != MUSIC_ROW && operation != MUSIC_PROGRESS && length) ||
+        (operation == MUSIC_PROGRESS && (!data || length != 8U)) ||
         (operation == MUSIC_COMMIT && field != 0)) return ESP_ERR_INVALID_ARG;
     if (operation == MUSIC_ROW) {
         /* 旧歌词包直接忽略，避免影响旧版 App 的同步会话。 */
@@ -530,6 +615,9 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
         music_rows.width = s_ui.width;
         music_rows.height = s_ui.height - 120;
         music_rows.pending_playback = field;
+        music_rows.position_ms = 0U;
+        music_rows.duration_ms = 0U;
+        music_rows.position_tick = now;
         break;
     case MUSIC_ROW: {
         if (!music_rows.staging && music_rows.shown_track != track) return ESP_ERR_INVALID_STATE;
@@ -553,9 +641,25 @@ esp_err_t esp_bms_lvgl_ui_companion_music(uint8_t operation, uint8_t field, uint
         break;
     case MUSIC_PLAYBACK:
         if (music_rows.staging) music_rows.pending_playback = field;
-        else if (music_rows.shown_track == track) music_rows.playback = field;
+        else if (music_rows.shown_track == track) {
+            music_rows.position_ms = music_rows_position_at(now);
+            music_rows.position_tick = now;
+            music_rows.playback = field;
+        }
         else return ESP_ERR_INVALID_STATE;
         break;
+    case MUSIC_PROGRESS: {
+        if (music_rows.shown_track != track) return ESP_ERR_INVALID_STATE;
+        const uint32_t position = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                                  ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+        const uint32_t duration = (uint32_t)data[4] | ((uint32_t)data[5] << 8) |
+                                  ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+        music_rows.position_ms = duration ? LV_MIN(position, duration) : 0U;
+        music_rows.duration_ms = duration;
+        music_rows.playback = field;
+        music_rows.position_tick = now;
+        break;
+    }
     }
     if (music_rows.staging) music_rows.pending_seen = now;
     if (music_rows.shown_track) music_rows.seen = now;

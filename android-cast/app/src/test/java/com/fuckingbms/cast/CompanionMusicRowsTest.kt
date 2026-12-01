@@ -18,6 +18,10 @@ class CompanionMusicRowsTest {
         assertArrayEquals(byteArrayOf(0, 2) + littleEndianId + unused, rows.start(track, 2))
         assertArrayEquals(byteArrayOf(2, 0) + littleEndianId + unused, rows.commit(track))
         assertArrayEquals(byteArrayOf(3, 1) + littleEndianId + unused, rows.playback(track, 1))
+        assertArrayEquals(byteArrayOf(4, 2) + littleEndianId + unused + ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(12_345).putInt(180_000).array(), rows.progress(track, 2, 12_345, 180_000))
+        assertArrayEquals(byteArrayOf(4, 1) + littleEndianId + unused + ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(180_000).putInt(180_000).array(), rows.progress(track, 1, 200_000, 180_000))
         assertEquals(2, rows.playbackCode(CompanionMusic.Playback.PLAYING))
         assertEquals(1, rows.playbackCode(CompanionMusic.Playback.STOPPED))
         assertEquals(1, rows.playbackCode(CompanionMusic.Playback.PAUSED))
@@ -63,10 +67,23 @@ class CompanionMusicRowsTest {
     @Test fun playbackDoesNotReplaceTrackIdentity() {
         val track = CompanionMusic.State(title = "Track", artist = "Artist", packageName = "one", mediaId = "id")
         assertTrue(rows.sameTrack(track, track.copy(playback = CompanionMusic.Playback.PLAYING)))
+        assertTrue(rows.sameTrack(track, track.copy(positionMs = 10_000, durationMs = 180_000)))
+        assertTrue(rows.sameTrack(track, track.copy(positionUpdatedAtMs = 42)))
         assertFalse(rows.sameTrack(track, track.copy(packageName = "two")))
         assertFalse(rows.sameTrack(track, track.copy(mediaId = "different")))
         val ids = List(256) { rows.nextTrack() }
         assertFalse(0 in ids)
         assertEquals(ids.size, ids.toSet().size)
+    }
+
+    @Test fun mediaPositionInterpolatesOnlyWhilePlayingAndClampsAtDuration() {
+        val estimate = CompanionMusic::estimatedPositionMs
+        assertEquals(12_500L, estimate(10_000, 180_000, CompanionMusic.Playback.PLAYING, 1f, 1_000, 3_500))
+        assertEquals(5_000L, estimate(5_000, 180_000, CompanionMusic.Playback.PAUSED, 1f, 1_000, 9_000))
+        assertEquals(8_000L, estimate(10_000, 180_000, CompanionMusic.Playback.PLAYING, -1f, 1_000, 3_000))
+        assertEquals(180_000L, estimate(179_000, 180_000, CompanionMusic.Playback.PLAYING, 2f, 1_000, 2_000))
+        assertEquals(0L, estimate(10_000, 0, CompanionMusic.Playback.PLAYING, 1f, 1_000, 2_000))
+        assertEquals(0L, estimate(-1, 180_000, CompanionMusic.Playback.PLAYING, 1f, 1_000, 2_000))
+        assertEquals(10_000L, estimate(10_000, 180_000, CompanionMusic.Playback.PLAYING, 1f, 0, 20_000))
     }
 }

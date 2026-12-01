@@ -36,7 +36,15 @@ class CompanionService : Service(), LocationListener {
     private var httpChunkBytes = CompanionFrame.DEFAULT_CHUNK_BYTES
     private var panelSkips = 0L
     private var musicRows = false
-    private data class SentMusicRows(val id: Int, val track: CompanionMusic.State, val playback: Int)
+    private var musicProgress = false
+    private data class SentMusicRows(
+        val id: Int,
+        val track: CompanionMusic.State,
+        val playback: Int,
+        val positionMs: Long,
+        val durationMs: Long,
+        val positionUpdatedAtMs: Long,
+    )
     private var sentMusicRows: SentMusicRows? = null
     private var musicCleared = false
     private var lastPing = 0L; private var lastReconnect = 0L
@@ -278,13 +286,26 @@ class CompanionService : Service(), LocationListener {
             rows.writeRow(track, CompanionMusicRows.Field.TITLE, frameWidth, frameHeight, music.title, send)
             rows.writeRow(track, CompanionMusicRows.Field.ARTIST, frameWidth, frameHeight, music.artist, send)
             send(rows.commit(track))
-            sent = SentMusicRows(track, music, playback)
+            sent = SentMusicRows(track, music, playback, music.positionMs, music.durationMs,
+                music.positionUpdatedAtMs)
             sentMusicRows = sent
+            if (musicProgress) send(rows.progress(track, playback, music.positionMs, music.durationMs))
         }
         val latest = CompanionMusic.state
         if (!rows.sameTrack(music, latest)) throw CompanionFrame.Cancelled()
         val playback = rows.playbackCode(latest.playback)
-        if (playback != sent.playback) {
+        val progressChanged = playback != sent.playback || latest.durationMs != sent.durationMs ||
+            latest.positionUpdatedAtMs != sent.positionUpdatedAtMs ||
+            kotlin.math.abs(latest.positionMs - sent.positionMs) >= 800L
+        if (musicProgress && progressChanged) {
+            send(rows.progress(sent.id, playback, latest.positionMs, latest.durationMs))
+            sentMusicRows = sent.copy(
+                playback = playback,
+                positionMs = latest.positionMs,
+                durationMs = latest.durationMs,
+                positionUpdatedAtMs = latest.positionUpdatedAtMs,
+            )
+        } else if (!musicProgress && playback != sent.playback) {
             send(rows.playback(sent.id, playback))
             sentMusicRows = sent.copy(playback = playback)
         }
@@ -344,11 +365,13 @@ class CompanionService : Service(), LocationListener {
         val slot=info.optInt("page",-1)
         val frameHeight=info.getInt("music_height").coerceIn(1,h)
         val rows = info.optBoolean("music_rows")
+        val progress = info.optBoolean("music_progress")
         if (slot != displaySlot || w != width || h != height || frameHeight != musicHeight ||
-            bootId != displayBootId || rows != musicRows) {
+            bootId != displayBootId || rows != musicRows || progress != musicProgress) {
             sentMusicRows = null; musicCleared = false; lastFrame = 0
         }
         musicRows = rows
+        musicProgress = progress
         displaySlot=slot; displayBootId=bootId; lastInfo=SystemClock.elapsedRealtime()
         width=w; height=h; musicHeight=frameHeight
         httpChunkBytes = if (transport === ble) CompanionFrame.DEFAULT_CHUNK_BYTES else CompanionFrame.httpChunkBytes(info)
