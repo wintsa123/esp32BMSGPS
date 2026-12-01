@@ -50,6 +50,7 @@ typedef struct {
 static struct {
     music_row_t rows[MUSIC_ROW_COUNT];
     lv_obj_t *view;
+    lv_obj_t *progress_track;
     lv_obj_t *progress_bar;
     lv_obj_t *progress_elapsed;
     lv_obj_t *progress_duration;
@@ -347,8 +348,10 @@ bool companion_music_progress(uint32_t *position_ms, uint32_t *duration_ms)
 
 static void music_rows_progress_refresh(uint32_t now)
 {
-    if (!music_rows.progress_bar || !music_rows.progress_elapsed || !music_rows.progress_duration) return;
+    if (!music_rows.progress_track || !music_rows.progress_bar ||
+        !music_rows.progress_elapsed || !music_rows.progress_duration) return;
     if (!music_rows.shown_track || music_rows.duration_ms == 0U) {
+        lv_obj_add_flag(music_rows.progress_track, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(music_rows.progress_bar, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(music_rows.progress_elapsed, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(music_rows.progress_duration, LV_OBJ_FLAG_HIDDEN);
@@ -356,11 +359,13 @@ static void music_rows_progress_refresh(uint32_t now)
     }
 
     const uint32_t position = music_rows_position_at(now);
+    lv_obj_remove_flag(music_rows.progress_track, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(music_rows.progress_bar, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(music_rows.progress_elapsed, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(music_rows.progress_duration, LV_OBJ_FLAG_HIDDEN);
-    lv_bar_set_value(music_rows.progress_bar,
-                     (int32_t)((uint64_t)position * 1000U / music_rows.duration_ms), LV_ANIM_OFF);
+    const int32_t width = lv_obj_get_width(music_rows.progress_track);
+    const int32_t filled = (int32_t)((uint64_t)width * position / music_rows.duration_ms);
+    lv_obj_set_width(music_rows.progress_bar, LV_MAX(1, filled));
     char elapsed[12], duration[12];
     const uint32_t elapsed_seconds = position / 1000U;
     const uint32_t duration_seconds = music_rows.duration_ms / 1000U;
@@ -432,30 +437,33 @@ static void music_rows_refresh(void)
                                   music_rows.width * 82 / 100, 2, lv_color_hex(palette[2] & 0xffffffU));
         lv_obj_remove_flag(divider, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-        music_rows.progress_bar = lv_bar_create(view);
+        const int32_t progress_x = music_rows.width * 10 / 100;
+        const int32_t progress_y = music_rows.height * 72 / 100;
+        const int32_t progress_width = music_rows.width * 80 / 100;
+        music_rows.progress_track = panel(view, progress_x, progress_y, progress_width, 6,
+                                          lv_color_hex(palette[2] & 0xffffffU));
+        music_rows.progress_bar = panel(view, progress_x, progress_y, 1, 6, COLOR_BOOT_CYAN);
         music_rows.progress_elapsed = label(view, music_rows.width * 10 / 100,
                                               music_rows.height * 78 / 100,
                                               music_rows.width / 3, 20, &lv_font_montserrat_14);
         music_rows.progress_duration = label(view, music_rows.width * 57 / 100,
                                                music_rows.height * 78 / 100,
                                                music_rows.width / 3, 20, &lv_font_montserrat_14);
-        if (music_rows.progress_bar && music_rows.progress_elapsed && music_rows.progress_duration) {
-            lv_obj_set_size(music_rows.progress_bar, music_rows.width * 80 / 100, 6);
-            lv_obj_set_pos(music_rows.progress_bar, music_rows.width * 10 / 100, music_rows.height * 72 / 100);
+        if (music_rows.progress_track && music_rows.progress_bar &&
+            music_rows.progress_elapsed && music_rows.progress_duration) {
+            lv_obj_remove_flag(music_rows.progress_track, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_remove_flag(music_rows.progress_bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            lv_bar_set_range(music_rows.progress_bar, 0, 1000);
-            lv_bar_set_value(music_rows.progress_bar, 0, LV_ANIM_OFF);
-            lv_obj_set_style_bg_color(music_rows.progress_bar, lv_color_hex(palette[2] & 0xffffffU), LV_PART_MAIN);
-            lv_obj_set_style_bg_opa(music_rows.progress_bar, LV_OPA_COVER, LV_PART_MAIN);
+            lv_obj_set_style_pad_all(music_rows.progress_track, 0, LV_PART_MAIN);
+            lv_obj_set_style_pad_all(music_rows.progress_bar, 0, LV_PART_MAIN);
+            lv_obj_set_style_radius(music_rows.progress_track, LV_RADIUS_CIRCLE, LV_PART_MAIN);
             lv_obj_set_style_radius(music_rows.progress_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(music_rows.progress_bar, COLOR_BOOT_CYAN, LV_PART_INDICATOR);
-            lv_obj_set_style_bg_opa(music_rows.progress_bar, LV_OPA_COVER, LV_PART_INDICATOR);
-            lv_obj_set_style_radius(music_rows.progress_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
             lv_obj_set_style_text_color(music_rows.progress_elapsed,
                                         lv_color_hex(palette[5] & 0xffffffU), LV_PART_MAIN);
             lv_obj_set_style_text_color(music_rows.progress_duration,
                                         lv_color_hex(palette[5] & 0xffffffU), LV_PART_MAIN);
             lv_obj_set_style_text_align(music_rows.progress_duration, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+            lv_obj_add_event_cb(music_rows.progress_track, music_rows_view_deleted, LV_EVENT_DELETE,
+                                &music_rows.progress_track);
             lv_obj_add_event_cb(music_rows.progress_bar, music_rows_view_deleted, LV_EVENT_DELETE,
                                 &music_rows.progress_bar);
             lv_obj_add_event_cb(music_rows.progress_elapsed, music_rows_view_deleted, LV_EVENT_DELETE,

@@ -316,7 +316,7 @@ static bool simulator_music_marquee_smoke(void)
         esp_bms_lvgl_ui_companion_music(1, 0, track, width, height, 0, title, 1) != ESP_OK ||
         esp_bms_lvgl_ui_companion_music(1, 1, track, 0, 0, 0, NULL, 0) != ESP_OK ||
         esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) != ESP_ERR_INVALID_STATE ||
-        lv_obj_get_child(s_ui.music_page, -1) != old_page || lv_obj_get_child_count(old_page) != 7 ||
+        lv_obj_get_child(s_ui.music_page, -1) != old_page || lv_obj_get_child_count(old_page) != 8 ||
         esp_bms_lvgl_ui_companion_music(1, 0, track, width + 2U, height, 1, title + 1, 2) != ESP_ERR_INVALID_ARG ||
         esp_bms_lvgl_ui_companion_music(1, 0, track, width, height, 1, title + 1, 2) != ESP_OK ||
         esp_bms_lvgl_ui_companion_music(2, 0, track, 0, 0, 0, NULL, 0) != ESP_OK) {
@@ -328,14 +328,14 @@ static bool simulator_music_marquee_smoke(void)
     if (!strip || !lv_obj_check_type(strip, &lv_image_class)) return false;
     lv_obj_update_layout(clip);
     const lv_anim_t *anim = lv_anim_get(strip, NULL);
-    if (lv_obj_get_child_count(view) != 6 || !anim || anim->end_value != -(int32_t)(width - viewport) ||
+    if (lv_obj_get_child_count(view) != 7 || !anim || anim->end_value != -(int32_t)(width - viewport) ||
         anim->reverse_duration == 0 || lv_obj_get_width(clip) != viewport || lv_obj_get_height(clip) != height ||
         lv_obj_get_y(clip) != (s_ui.height - 120) * 17 / 100 || lv_obj_has_flag(clip, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
         return false;
     }
     lv_obj_set_x(strip, -10);
     if (esp_bms_lvgl_ui_companion_music(1, 2, track, 10, 1, 0, line, sizeof(line)) != ESP_OK ||
-        lv_obj_get_child_count(view) != 6 || lv_obj_get_child(view, -1) != clip) return false;
+        lv_obj_get_child_count(view) != 7 || lv_obj_get_child(view, -1) != clip) return false;
     lv_obj_update_layout(clip);
     if (lv_obj_get_x(strip) != -10 || lv_anim_get(strip, NULL) != anim) return false;
 
@@ -346,7 +346,7 @@ static bool simulator_music_marquee_smoke(void)
     view = lv_obj_get_child(s_ui.music_page, -1);
     clip = lv_obj_get_child(view, -1);
     strip = lv_obj_get_child(clip, 0);
-    if (!strip || !lv_anim_get(strip, NULL) || lv_obj_get_child_count(view) != 6) return false;
+    if (!strip || !lv_anim_get(strip, NULL) || lv_obj_get_child_count(view) != 7) return false;
 
     /* A short title replaces the animated one at commit. */
     if (esp_bms_lvgl_ui_companion_music(0, 2, track + 1, 0, 0, 0, NULL, 0) != ESP_OK ||
@@ -355,7 +355,7 @@ static bool simulator_music_marquee_smoke(void)
         esp_bms_lvgl_ui_companion_music(2, 0, track + 1, 0, 0, 0, NULL, 0) != ESP_OK) return false;
     clip = lv_obj_get_child(view, -1);
     strip = lv_obj_get_child(clip, 0);
-    return lv_obj_get_child_count(view) == 6 && strip && lv_obj_check_type(strip, &lv_image_class) &&
+    return lv_obj_get_child_count(view) == 7 && strip && lv_obj_check_type(strip, &lv_image_class) &&
            !lv_anim_get(strip, NULL);
 }
 
