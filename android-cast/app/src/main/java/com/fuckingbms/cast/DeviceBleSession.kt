@@ -90,6 +90,7 @@ internal class DeviceBleSession(
     private var requestCharacteristic: BluetoothGattCharacteristic? = null
     private var responseCharacteristic: BluetoothGattCharacteristic? = null
     private var notificationRetryCount = 0
+    @Volatile private var quietConnection = false
     @Volatile private var mtu = DEFAULT_MTU
     private var address: String? = null
     @Volatile private var writeLatch: CountDownLatch? = null
@@ -268,6 +269,22 @@ internal class DeviceBleSession(
 
     @SuppressLint("MissingPermission")
     fun connect(mac: String) {
+        quietConnection = false
+        connectSavedDevice(mac)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun autoConnect() {
+        quietConnection = true
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        if (adapter?.isEnabled != true || !hasPermissions(context)) {
+            updateState(DeviceBleState.DISCONNECTED, null)
+            return
+        }
+        start()
+    }
+
+    private fun connectSavedDevice(mac: String) {
         if (state == DeviceBleState.CONNECTING || state == DeviceBleState.CONNECTED) return
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
         val device = runCatching { adapter?.getRemoteDevice(mac) }.getOrNull()
@@ -424,7 +441,8 @@ internal class DeviceBleSession(
         if (value != DeviceBleState.CONNECTING) mainHandler.removeCallbacks(connectionTimeout)
         val next = DeviceBleStatus(value, detail)
         status = next
-        mainHandler.post { if (status === next) onStateChanged(value, detail) }
+        val visibleDetail = if (quietConnection && value != DeviceBleState.CONNECTED) null else detail
+        mainHandler.post { if (status === next) onStateChanged(value, visibleDetail) }
     }
 
     private fun discoverServicesWhenEncrypted() {

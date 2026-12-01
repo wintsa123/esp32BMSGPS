@@ -492,7 +492,7 @@ class DashboardActivity : Activity() {
             // 进程重启后，仪表盘可独立恢复之前建立过的控制连接。
             if (ble.state == DeviceBleState.DISCONNECTED || ble.state == DeviceBleState.ERROR) {
                 getSharedPreferences("ble", MODE_PRIVATE).getString("last_mac", null)
-                    ?.takeIf { it.isNotBlank() }?.let(ble::connect)
+                    ?.takeIf { it.isNotBlank() }?.let { ble.autoConnect() }
             }
         }
         CompanionService.startWhenAllowed(this)
