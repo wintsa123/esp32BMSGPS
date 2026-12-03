@@ -28,6 +28,9 @@ def main():
     if not 1 <= args.sequence <= 9007199254740991:
         parser.error("invalid sequence")
     if args.prepare_app:
+        gradle = (ROOT / "android-cast" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+        if 'applicationId = "com.fuckingbms.cast.v2"' in gradle:
+            parser.error("this command prepares the legacy Web OTA channel; use the production workflow")
         public = subprocess.run(["openssl", "pkey", "-in", str(args.key), "-pubout", "-outform", "DER"], capture_output=True, check=True).stdout
         config = {"manifestUrls": {name: base + f"web/manifest-{name}.json" for name, base in SOURCES.items()},
                   "publicKey": base64.b64encode(public).decode(), "bundledSequence": args.sequence}

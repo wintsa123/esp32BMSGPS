@@ -1,8 +1,8 @@
 {
   "manifestUrls": {
-    "cf": "https://fuckbms.com/web/manifest-cf.json",
-    "github": "https://raw.githubusercontent.com/wintsa123/espBmsSetting/updates/web/manifest-github.json"
+    "cf": "https://fuckbms.com/web/v2/manifest-cf.json",
+    "github": "https://raw.githubusercontent.com/wintsa123/espBmsSetting/updates/web/v2/manifest-github.json"
   },
-  "publicKey": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAs5BHutJi6EIuK3OMv3yfoiVKiyTC92Yaa7WQhh5Fqmhv+WtYQqhbLb5EthHEDpmSJhtoOq01dEhxrZtTeH00W3BpEd7GrbNE7j9/fU7y8w4gShK+VIxO+nt+oCRmcoAXJkbPZ307MqMWDFxcJysRh7EqLr4y1nQ35OJF+cJ/RhddZsazX/KGuD6Ipg2kaiAtHm+Wu6dOhVvxaIzT7cgadVM9o6xW3cGYd/8u0Bt2jk/Ey8djVx8khpACoI+AKpq30dZyZp20FKJiry0nIct5eT2syCSv3bGr6R9aC+FgPPmWw33YvCNMgJS/A8Xl4/w9XdFXe3y8m9U1lZfmNu96IPC05gEzxhixgscmtPnmdlEJdZRLTNa6dsEtdvNDJo5k3beoRDrOywnAwhG0KTciZUfC4v48MjsV8hQTIdIuWDbe4eEYnV/gF8C90E95TkIG3zgxu4dFmBG5BwIKvydTvXR1cSiedkWOZHQgnmmrYLlxf7weyn1zfLjIxJlScpABAgMBAAE=",
+  "publicKey": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA1Pm+UAC8JeDZD/pHYWyPZdmvqyl+4MWIHsgRzmaQO5BHavf9aYUuVkKM/qFn5dlMY/YgVNmMf/FwALHhP9qlOoMJJ7SEjNrlQBTB1/tc4ycp0zb7TiVgIGYusMoQmOORRDe0g4uXK0E8ois3yIS1dGWGzTRryhsAfKIuUHinVnEzwQvM1W2f//ALo4tKLkiZKhkWj8XE/vxMaJ0Mz3fOjdMwu1hCbC08Mex2XvrxHbXkvpi9loCtrch4YuQvcle48n7UqnyLCeViNUPoLt4pClVkKeZUZcV/7MO3F7+wLfSQJ2bB9xlgQfKk2dcQ2oJqPSSmXQCMv4AbbWmAjjEYoM3hloXykiBWoPDn9HckOnpJU03Q0bgOlNAqhTkN1MJ0G1SH3CqavxVaR/blRcyycleA+yHHLgsc/6a9EooZ66dHGaMLBm68/B8oyNa19aagQr3xPIxn7SvhtxnSotqAoZjYv1K/AHF4qoMl8r+fOF7WhctOesZkjlRh/3J16Qu3AgMBAAE=",
   "bundledSequence": 1795842710489
 }

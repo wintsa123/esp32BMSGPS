@@ -2301,6 +2301,8 @@ static void runtime_reset_state(esp_bms_idf_runtime_t *runtime)
     RUNTIME_SET_FLAG(runtime, BMS_SCAN_REQUESTED, false);
     RUNTIME_SET_FLAG(runtime, BMS_SCAN_ACTIVE, false);
     RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
+    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL, false);
+    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO, false);
     RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
     RUNTIME_SET_FLAG(runtime, BLUETOOTH_CONNECTED, false);
     RUNTIME_SET_FLAG(runtime, CONTROLLER_SCAN_REQUESTED, false);
@@ -6377,6 +6379,8 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
 #endif
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_CONNECTED, false);
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
+            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED,
+                             RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL));
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
             runtime_ble_media_hid_snapshot_clear(runtime);
 #endif
@@ -6401,6 +6405,9 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
             runtime->bluetooth_conn_handle = 0xFFFFU;
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_CONNECTED, false);
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
+            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED,
+                             RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO) ||
+                                 RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL));
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
             runtime_ble_media_hid_snapshot_clear(runtime);
 #endif
@@ -6423,8 +6430,9 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
         }
         if (event->disconnect.conn.conn_handle == runtime->bluetooth_conn_handle) {
             const bool start_bms_scan = RUNTIME_FLAG(runtime, BMS_SCAN_REQUESTED);
-            const bool resume_advertising =
-                RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) && !start_bms_scan;
+            const bool resume_advertising = !start_bms_scan &&
+                (RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO) ||
+                 RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL));
             runtime->bluetooth_conn_handle = 0xFFFFU;
             runtime->bluetooth_pair_deadline_us = 0;
             runtime->bluetooth_pair_initiate_at_us = 0;
@@ -6459,9 +6467,9 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
                                 desc.sec_state.encrypted;
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_CONNECTED, paired);
             RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
-            if (paired) {
-                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
-            }
+            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED,
+                             (!paired && RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO)) ||
+                                 RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL));
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
             if (paired) {
                 runtime->snapshot.ble_media_hid_connected = true;
@@ -6485,6 +6493,10 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
                          event->enc_change.status,
                          find_rc);
 #if ESP_BMS_FEATURE_BLE_MEDIA_HID
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISING, false);
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED,
+                                 RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO) ||
+                                     RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL));
                 if (find_rc != 0 || event->enc_change.status == BLE_HS_ENOTCONN) {
                     runtime->bluetooth_conn_handle = 0xFFFFU;
                 }
@@ -6552,7 +6564,9 @@ static int runtime_bluetooth_gap_event(struct ble_gap_event *event, void *arg)
             !RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) &&
             !RUNTIME_FLAG(runtime, BMS_SCAN_REQUESTED) &&
             !RUNTIME_FLAG(runtime, BMS_SCAN_ACTIVE)) {
-            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, true);
+            RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED,
+                             RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO) ||
+                                 RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL));
         }
         (void)runtime_project_bluetooth_snapshot(runtime);
         ESP_LOGI(TAG, "[bt] local Bluetooth advertising complete: reason=%d",
@@ -7026,6 +7040,10 @@ void esp_bms_idf_runtime_init(esp_bms_idf_runtime_t *runtime)
         ESP_LOGW(TAG, "[cast] transmit mutex allocation failed");
     }
     runtime_reset_state(runtime);
+#if ESP_BMS_FEATURE_BLE
+    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO, true);
+    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, true);
+#endif
     const esp_err_t flashdb_ret = esp_bms_flashdb_init();
     if (flashdb_ret != ESP_OK) {
         ESP_LOGW(TAG, "[history] FlashDB unavailable: %s", esp_err_to_name(flashdb_ret));
@@ -7382,10 +7400,12 @@ bool esp_bms_idf_runtime_tick(esp_bms_idf_runtime_t *runtime, uint32_t elapsed_m
             changed = true;
         }
     }
+    const bool manual_advertising = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL);
     if (RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) &&
         !RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISING) &&
-        !RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) &&
-        runtime->bluetooth_conn_handle == 0xFFFFU &&
+        (manual_advertising ||
+         (!RUNTIME_FLAG(runtime, BLUETOOTH_CONNECTED) &&
+          runtime->bluetooth_conn_handle == 0xFFFFU)) &&
         !RUNTIME_FLAG(runtime, BMS_SCAN_REQUESTED)) {
         const bool setup_services_active = RUNTIME_FLAG(runtime, SETUP_AP_STARTED) ||
                                            RUNTIME_FLAG(runtime, HTTP_SERVER_STARTED);
@@ -7818,11 +7838,17 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
             if (event->action == ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH) {
                 // 取消手机广播重试，再断开手机链路。BMS 和控制器仍共用当前 BLE 主机。
                 const bool advertise_requested = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED);
+                const bool advertise_manual = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL);
+                const bool advertise_auto = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO);
                 RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, false);
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL, false);
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO, false);
                 const int rc = ble_gap_terminate(runtime->bluetooth_conn_handle,
                                                  BLE_ERR_REM_USER_CONN_TERM);
                 if (rc != 0 && rc != BLE_HS_EALREADY && rc != BLE_HS_ENOTCONN) {
                     RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, advertise_requested);
+                    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL, advertise_manual);
+                    RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO, advertise_auto);
                     ESP_LOGW(TAG, "[bt] phone disconnect failed: rc=%d", rc);
                     return false;
                 }
@@ -7835,8 +7861,15 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
         }
         if (RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED) ||
             RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISING)) {
-            return runtime_bluetooth_stop_advertising(runtime) == ESP_OK;
+            const esp_err_t ret = runtime_bluetooth_stop_advertising(runtime);
+            if (ret == ESP_OK) {
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL, false);
+                RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO, false);
+            }
+            return ret == ESP_OK;
         }
+        RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL, true);
+        RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO, false);
         RUNTIME_SET_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED, true);
         runtime_project_bluetooth_snapshot(runtime);
         runtime_set_error(runtime, "BT ON");

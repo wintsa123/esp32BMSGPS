@@ -317,8 +317,9 @@ class DashboardActivity : Activity() {
         @JavascriptInterface fun getAppInfo(): String = runCatching {
             val info = packageManager.getPackageInfo(packageName, 0)
             JSONObject().put("versionName", info.versionName.orEmpty())
-                .put("versionCode", info.longVersionCode).put("updateBaseUrl", UpdateApi.BASE_URL).toString()
-        }.getOrElse { JSONObject().put("versionName", "").put("versionCode", 0).put("updateBaseUrl", UpdateApi.BASE_URL).toString() }
+                .put("versionCode", info.longVersionCode)
+        }.getOrElse { JSONObject().put("versionName", "").put("versionCode", 0) }
+            .put("applicationId", packageName).put("updateBaseUrl", UpdateApi.BASE_URL).toString()
 
         @JavascriptInterface fun bleConnected() = ble.connected
         @JavascriptInterface fun connectBle() = runOnUiThread { connectDeviceBle() }
@@ -491,7 +492,7 @@ class DashboardActivity : Activity() {
             // 进程重启后，仪表盘可独立恢复之前建立过的控制连接。
             if (ble.state == DeviceBleState.DISCONNECTED || ble.state == DeviceBleState.ERROR) {
                 getSharedPreferences("ble", MODE_PRIVATE).getString("last_mac", null)
-                    ?.takeIf { it.isNotBlank() }?.let(ble::connect)
+                    ?.takeIf { it.isNotBlank() }?.let { ble.autoConnect() }
             }
         }
         CompanionService.startWhenAllowed(this)

@@ -2,6 +2,7 @@ package com.fuckingbms.cast
 
 import android.Manifest
 import android.app.*
+import android.bluetooth.BluetoothManager
 import android.graphics.Bitmap
 import android.content.Context
 import android.content.Intent
@@ -48,6 +49,7 @@ class CompanionService : Service(), LocationListener {
     private var sentMusicRows: SentMusicRows? = null
     private var musicCleared = false
     private var lastPing = 0L; private var lastReconnect = 0L
+    private var reconnectDelayMs = 15_000L
     private var lastInfo = 0L; private var displaySlot = -1; private var displayBootId = 0L
     private var lastFrame = 0L; private var lastRouteRequest = 0L
     @Volatile private var running = true
@@ -127,12 +129,22 @@ class CompanionService : Service(), LocationListener {
             if (!running) return
             handler.removeCallbacks(this)
             val now = SystemClock.elapsedRealtime()
-            if (!ble.connected && ble.state != DeviceBleState.CONNECTING && ble.state != DeviceBleState.SCANNING && now-lastReconnect > 15000) {
+            if (!ble.connected && ble.state != DeviceBleState.CONNECTING && ble.state != DeviceBleState.SCANNING &&
+                now-lastReconnect >= reconnectDelayMs) {
                 lastReconnect=now
-                if (DeviceBleSession.hasPermissions(this@CompanionService)) getSharedPreferences("ble",MODE_PRIVATE).getString("last_mac",null)?.let(ble::connect)
+                val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                if (adapter?.isEnabled == true && DeviceBleSession.hasPermissions(this@CompanionService)) {
+                    val rememberedMac = getSharedPreferences("ble",MODE_PRIVATE).getString("last_mac",null)
+                    if (!rememberedMac.isNullOrBlank()) {
+                        ble.autoConnect()
+                        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(300_000L)
+                    }
+                }
+            } else if (ble.connected) {
+                reconnectDelayMs = 15_000L
             }
             val gps=location
-            if (gps != null && progress?.arrived != true && now-gps.elapsedRealtimeNanos/1000000 > 15000) {
+            if (navigator != null && gps != null && progress?.arrived != true && now-gps.elapsedRealtimeNanos/1000000 > 15000) {
                 progress=progress?.copy(reliable=false,offRoute=false)
                 navigationStatus="GPS 信号中断，等待可靠定位"
             }
@@ -385,10 +397,13 @@ class CompanionService : Service(), LocationListener {
         }
         try {
             foreground(true)
-            locations.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,this,Looper.getMainLooper())
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).forEach { provider ->
+                runCatching { locations.requestLocationUpdates(provider,1000L,0f,this,Looper.getMainLooper()) }
+            }
             location = listOf(LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER).mapNotNull {
                 runCatching { locations.getLastKnownLocation(it) }.getOrNull()
-            }.filter { SystemClock.elapsedRealtimeNanos()-it.elapsedRealtimeNanos < 60_000_000_000L }.maxByOrNull { it.elapsedRealtimeNanos }
+            }.filter { SystemClock.elapsedRealtimeNanos()-it.elapsedRealtimeNanos < 15_000_000_000L }
+                .maxByOrNull { it.elapsedRealtimeNanos }
         } catch (_: Exception) { navigationStatus="定位不可用，请开启系统定位"; return }
         destinationName=query.take(160); target=selectedPoint; waitingForRouteFix=true
         navigationStatus="等待 GPS 定位，随后请求一次路线"

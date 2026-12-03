@@ -1,0 +1,19 @@
+name: iOS IPA release
+
+on:
+  push:
+    tags: ['ios-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.repository == 'wintsa123/esp32BMSGPS' && github.event.created
+    permissions:
+      contents: write
+    uses: ./.github/workflows/ios-self-sign.yml
+    with:
+      project_path: ios-cast/ESPCast.xcodeproj
+      scheme: ESPCast
+      publish: true

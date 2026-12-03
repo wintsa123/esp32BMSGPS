@@ -58,6 +58,9 @@ def read_gradle_version() -> tuple[int, str]:
     if not GRADLE_FILE.is_file():
         fail(f"missing Android gradle file: {GRADLE_FILE}")
     text = GRADLE_FILE.read_text(encoding="utf-8")
+    app_id = re.search(r'applicationId\s*=\s*"([^"]+)"', text)
+    if not app_id or app_id.group(1) != "com.fuckingbms.cast":
+        fail("This script writes the legacy APK channel. Publish the current Android app with android-vX.Y.Z.")
     code_match = re.search(r"versionCode\s*=\s*(\d+)", text)
     name_match = re.search(r'versionName\s*=\s*"([^"]+)"', text)
     if not code_match or not name_match:
@@ -178,10 +181,12 @@ def main() -> int:
     parser.add_argument("--apk", type=Path, default=DEFAULT_APK, help="APK file to publish (default: 两轮智控.apk)")
     parser.add_argument("--firmware", action="append", default=[], metavar="PROFILE=PATH", help="firmware binary to publish (repeatable)")
     parser.add_argument("--firmware-dir", type=Path, help="directory scanned for *.bin firmware files")
+    parser.add_argument("--firmware-only", action="store_true", help="publish firmware without writing the legacy APK channel")
     parser.add_argument("--dry-run", action="store_true", help="print manifests without writing files")
     args = parser.parse_args()
     try:
-        publish_apk(args.apk, args.dry_run)
+        if not args.firmware_only:
+            publish_apk(args.apk, args.dry_run)
         publish_firmware(args.firmware, args.firmware_dir, args.dry_run)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)

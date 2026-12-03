@@ -1,0 +1,80 @@
+name: iOS IPA for self-signing
+
+on:
+  workflow_call:
+    inputs:
+      project_path:
+        description: Path to the checked-in .xcodeproj or .xcworkspace, relative to the caller repository
+        required: true
+        type: string
+      scheme:
+        description: Shared Xcode scheme that builds one iOS application
+        required: true
+        type: string
+      publish:
+        description: Upload the validated IPA to the caller repository's GitHub Release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build release IPA
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      project_path: ${{ inputs.project_path }}
+      scheme: ${{ inputs.scheme }}
+      verify_release: ${{ inputs.publish }}
+
+  publish:
+    name: Upload IPA to the caller's GitHub Release
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: ios-self-sign-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/ios-self-sign-release
+      - name: Attach the IPA to the caller's tag
+        shell: bash
+        env:
+          BUILD_COMMIT: ${{ needs.build.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          ipa="$RUNNER_TEMP/ios-self-sign-release/$tag-unsigned.ipa"
+          test -s "$ipa"
+
+          # Peel annotated tags before comparing the tag with the built commit.
+          object_filter='.object | [.type, .sha] | @tsv'
+          target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq "$object_filter")
+          IFS=$'\t' read -r kind sha <<< "$target"
+          while [[ "$kind" == tag ]]; do
+            target=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq "$object_filter")
+            IFS=$'\t' read -r kind sha <<< "$target"
+          done
+          if [[ "$kind" != commit || "$sha" != "$BUILD_COMMIT" ]]; then
+            echo 'The caller tag no longer points to the built commit.' >&2
+            exit 1
+          fi
+
+          if assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); then
+            if grep -Fxq "${ipa##*/}" <<< "$assets"; then
+              echo 'This release already contains its IPA.'
+              exit 0
+            fi
+            gh release upload "$tag" "$ipa" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "$ipa" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+              --title "iOS ${tag#ios-v} (AltStore Classic)" \
+              --notes 'Unsigned device IPA for personal signing. Download it, import it into AltStore Classic, and sign it with your own Apple Account. The downloaded IPA cannot be installed directly.'
+          fi
