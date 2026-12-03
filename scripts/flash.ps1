@@ -8,6 +8,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if (-not (Test-Path Env:IDF_CCACHE_ENABLE)) {
+    $env:IDF_CCACHE_ENABLE = "1"
+}
+
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $idfExportScript = if (-not [string]::IsNullOrWhiteSpace($env:SystemDrive)) {
     Join-Path $env:SystemDrive "esp\esp-idf-v6.0.2\export.ps1"
@@ -37,8 +41,16 @@ function Test-CommandExists {
     }
 }
 
+function Invoke-IdfPy {
+    param([string[]]$Arguments)
+
+    $pythonPath = (Get-Command python.exe -ErrorAction Stop).Source
+    $idfScript = Join-Path $env:IDF_PATH "tools\idf.py"
+    & $pythonPath $idfScript @Arguments
+}
+
 function Test-RequiredIdfVersion {
-    $version = ((& idf.py --version 2>&1) | Out-String).Trim()
+    $version = ((Invoke-IdfPy -Arguments @("--version") 2>&1) | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $version -ne $requiredIdfVersion) {
         throw "Unsupported ESP-IDF version: expected $requiredIdfVersion, got $version."
     }
@@ -256,7 +268,6 @@ try {
     $resolvedProjectDir = Resolve-IdfProjectDirectory -BuildDirectory $resolvedBuildDir
     Push-Location $resolvedProjectDir
     Initialize-IdfEnvironment
-    Test-CommandExists idf.py
     Test-RequiredIdfVersion
 
     if (Test-ProjectS3Rfc2217Endpoint -SerialPort $resolvedPort) {
@@ -282,7 +293,7 @@ try {
     }
 
     Invoke-Checked -Step "Flashing ESP-IDF app to $resolvedPort" -Action {
-        & idf.py @idfArgs
+        Invoke-IdfPy -Arguments $idfArgs
     }
 }
 finally {

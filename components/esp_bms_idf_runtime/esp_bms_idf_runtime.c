@@ -153,7 +153,8 @@ static const char *TAG = "bms_idf_runtime";
 #define BLE_API_FRAGMENT_MUSIC 0x04U
 #define BLE_API_RESPONSE_MAX_LEN 8192U
 #define BLE_API_QUEUE_LEN 1U
-#define BLE_API_WORKER_STACK 4096U
+#define BLE_API_WORKER_STACK 8192U
+#define BLE_API_STACK_WARNING_FREE_BYTES 1024U
 #define BLE_API_WORKER_PRIORITY 4U
 #define BLE_API_NOTIFY_RETRY_COUNT 3U
 #define BLE_API_NOTIFY_RETRY_MS 5U
@@ -4951,6 +4952,7 @@ static void runtime_ble_api_worker(void *param)
     esp_bms_idf_runtime_t *runtime = param;
     runtime_ble_api_request_t request;
     static char response[BLE_API_RESPONSE_MAX_LEN + 1U];
+    bool stack_warning_logged = false;
     for (;;) {
         if (xQueueReceive(s_ble_api_request_queue, &request, portMAX_DELAY) != pdTRUE) {
             continue;
@@ -4960,6 +4962,12 @@ static void runtime_ble_api_worker(void *param)
                                          : runtime_ble_api_response(runtime, &request, response, sizeof(response));
         if (!ready || !runtime_ble_api_notify_json(&request, response)) {
             ESP_LOGW(TAG, "[ble-api] request failed or client disconnected");
+        }
+        const UBaseType_t stack_free = uxTaskGetStackHighWaterMark(NULL);
+        if (!stack_warning_logged && stack_free < BLE_API_STACK_WARNING_FREE_BYTES) {
+            ESP_LOGW(TAG, "[ble-api] stack margin low: %u bytes",
+                     (unsigned)stack_free);
+            stack_warning_logged = true;
         }
     }
 }

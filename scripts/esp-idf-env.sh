@@ -4,6 +4,7 @@ set -euo pipefail
 export https_proxy="${https_proxy:-http://127.0.0.1:7897}"
 export http_proxy="${http_proxy:-http://127.0.0.1:7897}"
 export all_proxy="${all_proxy:-socks5://127.0.0.1:7897}"
+export IDF_CCACHE_ENABLE="${IDF_CCACHE_ENABLE:-1}"
 
 readonly ESP_IDF_REQUIRED_VERSION="ESP-IDF v6.0.2"
 readonly PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
