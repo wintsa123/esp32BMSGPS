@@ -61,7 +61,7 @@ expect_fail() {
 grep -qx 'valid: profile=module-auto modules=network,ota dashboards=' "${work_dir}/modules.out"
 
 FIRMWARE_BUILD_ROOT="${work_dir}/dashboard-fireblade-build" "${repo_root}/start.sh" configure --lang en --profile dashboard-fireblade --dashboards fireblade >/dev/null
-rg -qx 'DASHBOARDS=fireblade' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/firmware.env"
+rg -qx 'DASHBOARDS=controller' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/firmware.env"
 expect_fail 'select at least one dashboard UI' "${repo_root}/start.sh" validate --lang en --dashboards ''
 expect_fail 'missing file:' "${repo_root}/start.sh" validate --lang en --dashboards unknown
 expect_fail 'controller dashboard requires controller module' "${repo_root}/start.sh" validate --lang en --modules gps --dashboards controller --gpio GPS_RX=37 --gpio GPS_PPS=47 --gpio GPS_TX=48
@@ -144,7 +144,7 @@ FIRMWARE_BUILD_ROOT="${work_dir}/s3-gps-build" "${repo_root}/start.sh" configure
 rg -qx 'GPIO_GPS_RX=37' "${work_dir}/s3-gps-build/s3-gps/firmware.env"
 rg -qx 'GPIO_GPS_PPS=47' "${work_dir}/s3-gps-build/s3-gps/firmware.env"
 rg -qx 'GPIO_GPS_TX=48' "${work_dir}/s3-gps-build/s3-gps/firmware.env"
-rg -qx 'DASHBOARDS=fireblade,s1000rr' "${work_dir}/s3-gps-build/s3-gps/firmware.env"
+rg -qx 'DASHBOARDS=' "${work_dir}/s3-gps-build/s3-gps/firmware.env"
 
 FIRMWARE_BUILD_ROOT="${work_dir}/no-cast-build" "${repo_root}/start.sh" configure --lang en --profile no-cast --mcu esp32 --board esp32-wroom-32e-legacy --display st7789-spi --input xpt2046-spi --modules audio,bms,controller,gps,network,ota --dashboards fireblade >/dev/null
 rg -qx 'MODULES=audio,bms,controller,gps,network,ota' "${work_dir}/no-cast-build/no-cast/firmware.env"
@@ -352,9 +352,9 @@ IDF_PATH="$fake_idf_root" \
     FIRMWARE_OUTPUT_ROOT="${work_dir}/dashboard-fireblade-output" \
     FAKE_IDF_ARGS="${work_dir}/dashboard-fireblade-idf.args" \
     "${repo_root}/start.sh" compile-local --lang en --profile dashboard-fireblade --dashboards fireblade >/dev/null
-rg -Fx 'set(ESP_BMS_FEATURE_DASHBOARD_S1000RR 0 CACHE BOOL "Firmware profile S1000RR dashboard" FORCE)' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/profile.cmake"
-rg -Fx 'set(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER 0 CACHE BOOL "Firmware profile controller dashboard" FORCE)' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/profile.cmake"
-rg -Fx 'set(ESP_BMS_FEATURE_DASHBOARD_FIREBLADE 1 CACHE BOOL "Firmware profile Fireblade dashboard" FORCE)' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/profile.cmake"
+! rg -q 'ESP_BMS_FEATURE_DASHBOARD_S1000RR' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/profile.cmake"
+rg -Fx 'set(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER 1 CACHE BOOL "Firmware profile controller dashboard" FORCE)' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/profile.cmake"
+! rg -q 'ESP_BMS_FEATURE_DASHBOARD_FIREBLADE' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/profile.cmake"
 rg -Fq 'espressif/esp_lcd_st7796:' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/idf_component.yml"
 rg -Fq 'espressif/esp_lcd_touch_gt1151:' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/idf_component.yml"
 ! rg -Fq 'atanisoft/esp_lcd_ili9488:' "${work_dir}/dashboard-fireblade-build/dashboard-fireblade/generated/idf_component.yml"
@@ -531,7 +531,7 @@ rg -q '^已取消生成配置。$' "${work_dir}/interactive-cancel.out"
 ! test -e "${work_dir}/interactive-cancel-build/esp32s3-n16r8-st7796u-gt1151/firmware.env"
 
 printf '%s\n' \
-    2 3 console-custom 1 '' '' st7789-spi 2 gps '1,2' \
+    2 3 console-custom 1 '' '' st7789-spi 2 gps \
     13 14 15 2 36 32 33 27 35 18 y y '' '' |
     FIRMWARE_BUILD_ROOT="${work_dir}/interactive-custom-build" "${repo_root}/start.sh" >"${work_dir}/interactive-custom.out"
 rg -Fq '  3) custom ' "${work_dir}/interactive-custom.out"
@@ -552,7 +552,7 @@ rg -qx 'INPUT=ft6336u-i2c' "${work_dir}/interactive-custom-build/console-custom/
 rg -qx 'GPIO_GPS_RX=27' "${work_dir}/interactive-custom-build/console-custom/firmware.env"
 rg -qx 'GPIO_TFT_MOSI=13' "${work_dir}/interactive-custom-build/console-custom/firmware.env"
 rg -qx 'GPIO_TOUCH_SDA=32' "${work_dir}/interactive-custom-build/console-custom/firmware.env"
-rg -qx 'DASHBOARDS=fireblade,s1000rr' "${work_dir}/interactive-custom-build/console-custom/firmware.env"
+rg -qx 'DASHBOARDS=' "${work_dir}/interactive-custom-build/console-custom/firmware.env"
 
 cat >"${work_dir}/none-touch.env" <<'EOF'
 SCHEMA_VERSION=1

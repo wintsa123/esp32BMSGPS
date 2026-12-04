@@ -1,5 +1,7 @@
 """Compile the real remote dispatcher with fake transport and display queue."""
 import re
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -7,8 +9,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 class RemoteControlsTest(unittest.TestCase):
+    def test_slider_position_control_is_removed_from_esp_ui(self):
+        ui_source = (ROOT / 'components/esp_bms_lvgl_ui/esp_bms_lvgl_ui.c').read_text(encoding='utf-8')
+        quick_panel = (ROOT / 'components/esp_bms_lvgl_ui/ui_quick_panel.c').read_text(encoding='utf-8')
+        settings = (ROOT / 'components/esp_bms_lvgl_ui/ui_settings.c').read_text(encoding='utf-8')
+        settings_system = (ROOT / 'components/esp_bms_lvgl_ui/ui_settings_system.c').read_text(encoding='utf-8')
+        action_header = (ROOT / 'components/esp_bms_lvgl_ui/include/esp_bms_lvgl_ui.h').read_text(encoding='utf-8')
+
+        self.assertNotIn('调节条位置', ui_source + settings + settings_system)
+        self.assertNotIn('quick_level_position', quick_panel + ui_source + settings + settings_system)
+        self.assertNotIn('CYCLE_LEVEL_POSITION', action_header)
+        self.assertIn('track_x = (s_ui.width - track_w) / 2;', quick_panel)
+        self.assertIn('track_y = (s_ui.height - track_h) / 2;', quick_panel)
+
     def test_dispatch_and_manifest(self):
-        source = (ROOT / 'components/esp_bms_idf_runtime/esp_bms_remote_controls.inc').read_text()
+        source = (ROOT / 'components/esp_bms_idf_runtime/esp_bms_remote_controls.inc').read_text(encoding='utf-8')
+        self.assertNotIn('level_position', source)
+        self.assertNotIn('dashboard_style', source)
+        self.assertNotIn('boot_style', source)
         actions = sorted(a for a in set(re.findall(r'ESP_BMS_LVGL_ACTION_\w+', source)) if '_EVENT_FLAG_' not in a)
         harness = r'''
 #include <assert.h>
@@ -32,8 +50,6 @@ static const char *test_id; static uint32_t test_value; static bool valid_value 
 static bool runtime_action_feature_enabled(esp_bms_lvgl_action_t a) { (void)a; return enabled; }
 static bool runtime_json_get_string(const char *b,const char *f,char *out,size_t n,bool *found) { (void)b;(void)f; *found=true; snprintf(out,n,"%s",test_id);return true; }
 static bool runtime_json_get_u32(const char *b,const char *f,uint32_t *out,bool *found) { (void)b;(void)f; *found=valid_value; *out=test_value; return valid_value; }
-static bool runtime_speed_dashboard_style_matches_policy(int v) {return v<2;}
-static bool runtime_boot_animation_style_matches_policy(int v) {return v<2;}
 static bool runtime_controller_tire_matches_policy(int r,int a,int w) {return r>=8&&r<=24&&a>=30&&a<=100&&a%5==0&&w>=50&&w<=200&&w%5==0;}
 static int esp_bms_display_service_submit_command(const esp_bms_display_service_command_t *c, int timeout) { (void)timeout; sends++;sent=c->data.remote_action;return result; }
 static bool runtime_json_append(char *out,size_t len,size_t *offset,const char *format,...) {va_list ap;va_start(ap,format);int n=vsnprintf(out+*offset,len-*offset,format,ap);va_end(ap);if(n<0||(size_t)n>=len-*offset)return false;*offset+=n;return true;}
@@ -60,11 +76,15 @@ int main(void) {
 '''
         with tempfile.TemporaryDirectory() as tmp:
             c = Path(tmp) / 'check.c'; c.write_text(harness)
-            exe = Path(tmp) / 'check'
-            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
+            exe = Path(tmp) / ('check.exe' if os.name == 'nt' else 'check')
+            compiler = shutil.which('cc') or shutil.which('gcc')
+            if not compiler:
+                self.skipTest('A C compiler is required for the remote-controls harness')
+            subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
             result = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
             import json
             for line in result.stdout.splitlines():
-                self.assertIn('controls', json.loads(line))
+                controls = json.loads(line)['controls']
+                self.assertNotIn('level_position', {item['id'] for item in controls})
 
 if __name__ == '__main__': unittest.main()

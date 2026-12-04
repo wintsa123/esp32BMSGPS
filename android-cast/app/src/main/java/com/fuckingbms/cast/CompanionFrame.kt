@@ -5,10 +5,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.icu.text.BreakIterator
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import android.text.TextUtils
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 internal object CompanionFrame {
     val palette = intArrayOf(0xff080a0e.toInt(), 0xff162029.toInt(), 0xff303c49.toInt(), 0xff556578.toInt(),
@@ -86,32 +94,84 @@ internal object CompanionFrame {
     }
 
     fun music(width: Int, height: Int, music: CompanionMusic.State, overBle: Boolean = false): Bitmap {
-        // 面板会缩放到音乐区。蓝牙发送较小的图，文字仍按面板尺寸布局。
         val rasterWidth = if (overBle) (width * 3 / 8 * 2).coerceAtLeast(2) else width
         val rasterHeight = if (overBle) (height * 3 / 4).coerceAtLeast(1) else height
         val bitmap = Bitmap.createBitmap(rasterWidth, rasterHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(palette[0])
-        canvas.scale(rasterWidth.toFloat() / width, rasterHeight.toFloat() / height)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
-        fun text(value: String, y: Float, size: Float, color: Int) {
-            p.textSize = size; p.color = color
-            val limited = android.text.TextUtils.ellipsize(value, android.text.TextPaint(p), (width - 40).toFloat(), android.text.TextUtils.TruncateAt.END).toString()
-            canvas.drawText(limited, (width - p.measureText(limited)) / 2, y, p)
+
+        // ????????????????????????? 16 ????
+        val scale = minOf(rasterWidth / 320f, rasterHeight / 180f)
+        val inset = (rasterWidth * .065f).roundToInt().coerceAtMost((rasterWidth - 1) / 2)
+        val textWidth = rasterWidth - 2 * inset
+        val typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        fun text(value: String, from: Float, to: Float, size: Float, color: Int) {
+            val line = value.replace(musicLineSeparators, " ").trim()
+            val top = (rasterHeight * from).roundToInt()
+            val bottom = (rasterHeight * to).roundToInt()
+            val boxHeight = bottom - top
+            if (line.isEmpty() || boxHeight < 2) return
+
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.typeface = typeface
+                this.color = palette[color]
+                textSize = (size * scale).coerceAtLeast(1f)
+            }
+            var layout = musicLine(line, paint, textWidth)
+            while (layout.height > boxHeight && paint.textSize > 1f) {
+                paint.textSize = minOf(paint.textSize - 1f, paint.textSize * boxHeight / layout.height)
+                    .coerceAtLeast(1f)
+                layout = musicLine(line, paint, textWidth)
+            }
+            val saved = canvas.save()
+            canvas.clipRect(0, top, rasterWidth, bottom)
+            canvas.translate(inset.toFloat(), (top + (boxHeight - layout.height) / 2).toFloat())
+            layout.draw(canvas)
+            canvas.restoreToCount(saved)
         }
-        text("MUSIC", 30f, 15f, palette[8])
-        text(music.title.ifBlank { "等待手机播放" }, height * .32f, if (width >= 400) 26f else 23f, palette[7])
-        text(music.artist, height * .32f + 32, 16f, palette[5])
-        p.color = palette[2]; canvas.drawRoundRect(30f, height * .57f, width - 30f, height * .57f + 2, 1f, 1f, p)
-        text(music.line.ifBlank { if (music.title.isBlank()) "打开播放器，音乐会自动同步" else "纯粹聆听" }, height * .77f, 19f, palette[8])
+
+        text("MUSIC", 0f, .16f, 16f, 8)
+        text(music.title.ifBlank { "??????" }, .16f, .38f, 28f, 7)
+        text(music.artist, .38f, .53f, 17f, 6)
+        val dividerY = (rasterHeight * .56f).roundToInt().toFloat()
+        canvas.drawRect(inset.toFloat(), dividerY, (rasterWidth - inset).toFloat(),
+            dividerY + maxOf(1, scale.roundToInt()), Paint().apply { color = palette[2] })
+        val lyric = music.line.ifBlank { if (music.title.isBlank()) "?????????????" else "????" }
+        text(lyric, .60f, .85f, 22f, 7)
         val playbackText = when (music.playback) {
-            CompanionMusic.Playback.PLAYING -> "正在播放"
-            CompanionMusic.Playback.PAUSED -> "已暂停"
-            CompanionMusic.Playback.BUFFERING -> "缓冲中"
-            CompanionMusic.Playback.STOPPED -> "已停止"
-            CompanionMusic.Playback.UNKNOWN -> "播放状态未知"
+            CompanionMusic.Playback.PLAYING -> "????"
+            CompanionMusic.Playback.PAUSED -> "???"
+            CompanionMusic.Playback.BUFFERING -> "???"
+            CompanionMusic.Playback.STOPPED -> "???"
+            CompanionMusic.Playback.UNKNOWN -> "??????"
         }
-        text(playbackText, height - 14f, 12f, palette[4])
+        text(playbackText, .85f, 1f, 15f, 6)
         return bitmap
+    }
+
+    private val musicLineSeparators = Regex("[\\u0009-\\u000d\\u0085\\u2028\\u2029]+")
+
+    private fun musicLine(value: String, paint: TextPaint, width: Int): StaticLayout {
+        fun layout(text: String): StaticLayout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setUseLineSpacingFromFallbacks(true)
+            .setMaxLines(1)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+
+        val initial = layout(value)
+        if (initial.getEllipsisCount(0) == 0) return initial
+
+        // ?????????????????????????????????
+        val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(value) }
+        val end = initial.getEllipsisStart(0)
+        var cut = if (boundaries.isBoundary(end)) end else boundaries.preceding(end)
+        while (cut > 0) {
+            val candidate = layout(value.substring(0, cut).trimEnd() + "?")
+            if (candidate.getEllipsisCount(0) == 0) return candidate
+            cut = boundaries.previous()
+        }
+        return layout("?")
     }
 }

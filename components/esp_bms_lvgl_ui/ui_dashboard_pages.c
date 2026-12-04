@@ -505,7 +505,4 @@ void set_dashboard(const esp_bms_dashboard_snapshot_t *snapshot)
         bms_native_set_safety_status(snapshot);
     }
 
-    set_quick_brightness_value(snapshot->brightness_percent, false, true);
-    set_quick_volume_value(snapshot->volume_percent, false, true);
-    update_quick_item_colors(snapshot);
 }

@@ -61,6 +61,8 @@ internal object CompanionMusic {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val dispatchMediaChange = Runnable { onMediaChanged?.invoke() }
     private var observedController: MediaController? = null
+    private var observedSessionManager: MediaSessionManager? = null
+    private val activeSessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { signalMediaChange() }
     private val controllerCallback by lazy {
         object : MediaController.Callback() {
             override fun onMetadataChanged(metadata: MediaMetadata?) = signalMediaChange()
@@ -73,7 +75,11 @@ internal object CompanionMusic {
     var onMediaChanged: (() -> Unit)? = null
         set(listener) {
             field = listener
-            if (listener == null) mainHandler.removeCallbacks(dispatchMediaChange)
+            if (listener == null) {
+                mainHandler.removeCallbacks(dispatchMediaChange)
+                observedSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener)
+                observedSessionManager = null
+            }
             observeController(controller)
         }
 
@@ -83,6 +89,15 @@ internal object CompanionMusic {
         observedController?.unregisterCallback(controllerCallback)
         observedController = target
         target?.registerCallback(controllerCallback, mainHandler)
+    }
+
+    private fun observeActiveSessions(context: Context, listener: ComponentName) {
+        if (onMediaChanged == null) return
+        val manager = context.getSystemService(MediaSessionManager::class.java)
+        if (observedSessionManager === manager) return
+        observedSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener)
+        observedSessionManager = manager
+        manager.addOnActiveSessionsChangedListener(activeSessionsListener, listener, mainHandler)
     }
 
     private fun signalMediaChange() {
@@ -107,6 +122,8 @@ internal object CompanionMusic {
         val sessions = try {
             context.getSystemService(MediaSessionManager::class.java).getActiveSessions(listener)
         } catch (_: SecurityException) {
+            observedSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener)
+            observedSessionManager = null
             if (!hasAccess(context)) {
                 controller = null
                 observeController(null)
@@ -115,6 +132,7 @@ internal object CompanionMusic {
             }
             emptyList()
         }
+        observeActiveSessions(context, listener)
         val snapshot = synchronized(notices) { notices.values.toList().asReversed() }
         val activeTokens = sessions.mapTo(mutableSetOf()) { it.sessionToken }
         // 有些播放器的通知包含会话令牌，但会话尚未出现在系统的活跃列表中。

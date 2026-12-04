@@ -412,6 +412,12 @@ class DashboardActivity : Activity() {
             })
         }
 
+        @JavascriptInterface fun openInstrumentMarket(host: String, language: String, dark: Boolean, colorsJson: String) = runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                startActivity(InstrumentMarketActivity.createIntent(this@DashboardActivity, host, language, dark, colorsJson))
+            }
+        }
+
         @JavascriptInterface fun getRememberedWifiHost(): String =
             CompanionService.rememberedWifiHost(this@DashboardActivity).orEmpty()
 

@@ -359,27 +359,6 @@ uint8_t quick_level_current_value(quick_level_kind_t kind)
     return kind == QUICK_LEVEL_VOLUME ? s_ui.quick_volume_percent : s_ui.quick_brightness_percent;
 }
 
-quick_level_position_t quick_level_position(void)
-{
-    return s_ui.quick_level_position < QUICK_LEVEL_POSITION_COUNT ?
-               (quick_level_position_t)s_ui.quick_level_position :
-               QUICK_LEVEL_POSITION_MIDDLE;
-}
-
-const char *quick_level_position_text(void)
-{
-    const bool portrait = s_ui.width < s_ui.height;
-    switch (quick_level_position()) {
-    case QUICK_LEVEL_POSITION_START:
-        return portrait ? ui_t("左边", "Left") : ui_t("上面", "Top");
-    case QUICK_LEVEL_POSITION_END:
-        return portrait ? ui_t("右边", "Right") : ui_t("下面", "Bottom");
-    case QUICK_LEVEL_POSITION_MIDDLE:
-    default:
-        return ui_t("中间", "Middle");
-    }
-}
-
 void quick_level_queue_value(quick_level_kind_t kind, uint8_t value, bool committed)
 {
     memset(&s_ui.pending_event, 0, sizeof(s_ui.pending_event));
@@ -1513,7 +1492,8 @@ static bool quick_item_active_from_snapshot(const quick_panel_item_t *item,
     }
     switch (item->kind) {
     case QUICK_ITEM_BLUETOOTH:
-        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING);
+        return SNAPSHOT_FLAG(snapshot, BLUETOOTH_ADVERTISING) ||
+               SNAPSHOT_FLAG(snapshot, BLUETOOTH_CONNECTED);
     case QUICK_ITEM_HOTSPOT:
         return SNAPSHOT_FLAG(snapshot, SETUP_AP_ENABLED) || snapshot->wifi == ESP_BMS_WIFI_SETUP_AP;
     case QUICK_ITEM_ROTATE:
@@ -1648,22 +1628,8 @@ static void quick_level_overlay_layout(void)
     int32_t track_y = (s_ui.height - track_h) / 2;
 
     if (horizontal) {
-        const int32_t top_y = 36;
-        const int32_t bottom_y = s_ui.height - track_h - 28;
-        if (quick_level_position() == QUICK_LEVEL_POSITION_START) {
-            track_y = top_y;
-        } else if (quick_level_position() == QUICK_LEVEL_POSITION_END) {
-            track_y = bottom_y;
-        }
         track_y = clamp_i32(track_y, 4, s_ui.height - track_h - 4);
     } else {
-        const int32_t left_x = 28;
-        const int32_t right_x = s_ui.width - track_w - 28;
-        if (quick_level_position() == QUICK_LEVEL_POSITION_START) {
-            track_x = left_x;
-        } else if (quick_level_position() == QUICK_LEVEL_POSITION_END) {
-            track_x = right_x;
-        }
         track_x = clamp_i32(track_x, 4, s_ui.width - track_w - 4);
     }
 

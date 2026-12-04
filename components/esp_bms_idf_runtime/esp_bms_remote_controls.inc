@@ -7,8 +7,6 @@ typedef struct {
     bool confirm;
 } remote_control_t;
 static const remote_control_t REMOTE_CONTROLS[] = {
-    {"display", "dashboard_style", "仪表样式（0 宝马 / 1 控制器 / 2 本田）", "Dashboard style (0 BMW / 1 controller / 2 Honda)", ESP_BMS_LVGL_ACTION_SET_SPEED_DASHBOARD_STYLE, 0, 2, 1, false},
-    {"display", "boot_style", "开机动画（0 充电 / 1 宝马 / 2 本田）", "Boot animation (0 charge / 1 BMW / 2 Honda)", ESP_BMS_LVGL_ACTION_SET_BOOT_ANIMATION_STYLE, 0, 2, 1, false},
     {"vehicle", "range", "满电预估续航 (km)", "Full-charge range (km)", ESP_BMS_LVGL_ACTION_SET_PRESET_RANGE, 0, 9999, 1, false},
     {"vehicle", "tire_rim", "轮毂直径 (英寸)", "Rim diameter (inch)", ESP_BMS_LVGL_ACTION_SET_CONTROLLER_TIRE, 8, 24, 1, false},
     {"vehicle", "tire_width", "轮胎宽度 (mm)", "Tire width (mm)", ESP_BMS_LVGL_ACTION_SET_CONTROLLER_TIRE, 50, 200, 5, false},
@@ -28,14 +26,11 @@ static const remote_control_t REMOTE_CONTROLS[] = {
     {"display", "dashboard", "显示仪表首页", "Show dashboard", ESP_BMS_LVGL_ACTION_SHOW_DASHBOARD, 0, 0, 0, false},
     {"display", "settings", "显示设备设置", "Show device settings", ESP_BMS_LVGL_ACTION_SHOW_SETTINGS, 0, 0, 0, false},
     {"display", "quick_menu", "开关快捷菜单", "Toggle quick menu", ESP_BMS_LVGL_ACTION_SHOW_QUICK_MENU, 0, 0, 0, false},
-    {"display", "level_position", "切换调节条位置", "Cycle slider position", ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION, 0, 0, 0, false},
     {"system", "calibrate", "开始触屏校准（在设备上点选）", "Start calibration (tap device targets)", ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION, 0, 0, 0, false},
     {"system", "calibrate_cancel", "取消触屏校准", "Cancel calibration", ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION, 0, 0, 0, false},
 };
 static int runtime_remote_value(esp_bms_idf_runtime_t *runtime, const char *id)
 {
-    if (strcmp(id, "dashboard_style") == 0) return runtime->snapshot.speed_dashboard_style;
-    if (strcmp(id, "boot_style") == 0) return runtime->snapshot.boot_animation_style;
     if (strcmp(id, "range") == 0) return runtime->snapshot.preset_range_km;
     if (strcmp(id, "tire_rim") == 0) return runtime->controller_fallback_tire_rim_inch;
     if (strcmp(id, "tire_width") == 0) return runtime->controller_fallback_tire_width_mm;
@@ -80,8 +75,6 @@ static int runtime_remote_control(esp_bms_idf_runtime_t *runtime, const char *bo
     if (control->step && (!runtime_json_get_u32(body, "value", &value, &found) || !found ||
         value < (uint32_t)control->min || value > (uint32_t)control->max ||
         (value - control->min) % control->step != 0)) return 400;
-    if (control->action == ESP_BMS_LVGL_ACTION_SET_SPEED_DASHBOARD_STYLE && !runtime_speed_dashboard_style_matches_policy(value)) return 400;
-    if (control->action == ESP_BMS_LVGL_ACTION_SET_BOOT_ANIMATION_STYLE && !runtime_boot_animation_style_matches_policy(value)) return 400;
     esp_bms_display_service_command_t command = { .kind = ESP_BMS_DISPLAY_SERVICE_COMMAND_REMOTE_ACTION };
     esp_bms_lvgl_action_event_t *event = &command.data.remote_action;
     event->action = control->action;

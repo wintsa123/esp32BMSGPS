@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "esp_bms_bms_safety.h"
 #include "esp_bms_lvgl_contract.h"
+#include "esp_bms_instrument_theme.h"
 #include "esp_err.h"
 #include "lvgl.h"
 
@@ -12,7 +13,7 @@
 #endif
 
 #ifndef ESP_BMS_FEATURE_DASHBOARD_S1000RR
-#define ESP_BMS_FEATURE_DASHBOARD_S1000RR 1
+#define ESP_BMS_FEATURE_DASHBOARD_S1000RR 0
 #endif
 
 #ifndef ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
@@ -20,7 +21,7 @@
 #endif
 
 #ifndef ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-#define ESP_BMS_FEATURE_DASHBOARD_FIREBLADE 1
+#define ESP_BMS_FEATURE_DASHBOARD_FIREBLADE 0
 #endif
 
 #ifndef ESP_BMS_FEATURE_BMS
@@ -87,7 +88,6 @@ typedef enum {
     ESP_BMS_LVGL_ACTION_SELECT_BMS_JBD = 15,
     ESP_BMS_LVGL_ACTION_SELECT_BMS_DALY = 16,
     ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING = 17,
-    ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION = 18,
     ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION = 19,
     ESP_BMS_LVGL_ACTION_ADD_TOUCH_CALIBRATION_SAMPLE = 20,
     ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION = 21,
@@ -406,6 +406,7 @@ typedef struct {
     bool ble_media_hid_suspended;
     bool language_zh;
     char firmware_version[32];
+    esp_bms_instrument_theme_t instrument_theme;
 } esp_bms_dashboard_snapshot_t;
 
 static inline bool esp_bms_dashboard_snapshot_flag_get(const esp_bms_dashboard_snapshot_t *snapshot,
@@ -486,19 +487,14 @@ esp_err_t esp_bms_lvgl_ui_remote_action(esp_bms_lvgl_action_t action);
 esp_err_t esp_bms_lvgl_ui_take_action(esp_bms_lvgl_action_t *action);
 
 #if ESP_BMS_LVGL_UI_SIMULATOR
-esp_err_t esp_bms_lvgl_ui_simulator_open_boot_animation_settings(void);
-esp_err_t esp_bms_lvgl_ui_simulator_play_boot_animation(void);
-bool esp_bms_lvgl_ui_simulator_boot_animation_preview_active(void);
-bool esp_bms_lvgl_ui_simulator_boot_animation_settings_visible(void);
 esp_err_t esp_bms_lvgl_ui_simulator_open_gps_settings(void);
 bool esp_bms_lvgl_ui_simulator_gps_settings_visible(void);
 bool esp_bms_lvgl_ui_simulator_gps_settings_smoke(void);
 bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void);
 uint32_t esp_bms_lvgl_ui_simulator_object_count(void);
 uint8_t esp_bms_lvgl_ui_simulator_static_cache_count(void);
-bool esp_bms_lvgl_ui_simulator_boot_gauge_matches(
-    esp_bms_boot_animation_style_t animation_style,
-    uint8_t progress_percent);
+bool esp_bms_lvgl_ui_simulator_instrument_matches(const esp_bms_instrument_theme_t *theme);
+bool esp_bms_lvgl_ui_simulator_boot_matches(uint8_t layout, uint8_t progress_percent);
 bool esp_bms_lvgl_ui_simulator_snapshot_matches(const esp_bms_dashboard_snapshot_t *snapshot);
 bool esp_bms_lvgl_ui_simulator_music_smoke(void);
 bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void);

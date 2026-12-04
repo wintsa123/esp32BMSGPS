@@ -440,7 +440,6 @@ static esp_err_t service_process_command(const esp_bms_display_service_command_t
         if (event->action == ESP_BMS_LVGL_ACTION_SHOW_DASHBOARD ||
             event->action == ESP_BMS_LVGL_ACTION_SHOW_SETTINGS ||
             event->action == ESP_BMS_LVGL_ACTION_SHOW_QUICK_MENU ||
-            event->action == ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION ||
             event->action == ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION ||
             event->action == ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION) {
             return esp_bms_lvgl_ui_remote_action(event->action);
@@ -602,30 +601,46 @@ static void service_process_actions(void)
         return;
     }
 
-    if (event.action == ESP_BMS_LVGL_ACTION_SET_BRIGHTNESS) {
+    if (event.action == ESP_BMS_LVGL_ACTION_SET_BRIGHTNESS ||
+        event.action == ESP_BMS_LVGL_ACTION_SET_VOLUME) {
         esp_bms_lvgl_action_event_t queued[DISPLAY_SERVICE_ACTION_QUEUE_LENGTH] = { 0 };
         UBaseType_t count = uxQueueMessagesWaiting(s_service.action_queue);
         if (count >= DISPLAY_SERVICE_ACTION_QUEUE_LENGTH) {
             count = DISPLAY_SERVICE_ACTION_QUEUE_LENGTH;
         }
-        bool brightness_replaced = false;
-        for (UBaseType_t index = 0; index < count; ++index) {
-            if (xQueueReceive(s_service.action_queue, &queued[index], 0) != pdTRUE) {
+        UBaseType_t received = 0;
+        for (; received < count; ++received) {
+            if (xQueueReceive(s_service.action_queue, &queued[received], 0) != pdTRUE) {
                 break;
             }
-            if (queued[index].action == ESP_BMS_LVGL_ACTION_SET_BRIGHTNESS) {
-                queued[index] = event;
-                brightness_replaced = true;
-                event.action = ESP_BMS_LVGL_ACTION_NONE;
+        }
+
+        UBaseType_t last_matching = received;
+        for (UBaseType_t index = 0; index < received; ++index) {
+            if (queued[index].action == event.action) {
+                last_matching = index;
             }
         }
-        if (event.action != ESP_BMS_LVGL_ACTION_NONE && count < DISPLAY_SERVICE_ACTION_QUEUE_LENGTH) {
-            queued[count++] = event;
+
+        UBaseType_t kept = 0;
+        for (UBaseType_t index = 0; index < received; ++index) {
+            if (queued[index].action == event.action) {
+                if (index == last_matching) {
+                    queued[kept++] = event;
+                }
+                continue;
+            }
+            queued[kept++] = queued[index];
         }
-        for (UBaseType_t index = 0; index < count; ++index) {
-            (void)xQueueSend(s_service.action_queue, &queued[index], 0);
+
+        const bool replaced = last_matching < received;
+        for (UBaseType_t index = 0; index < kept; ++index) {
+            if (xQueueSend(s_service.action_queue, &queued[index], 0) != pdTRUE) {
+                ESP_LOGW(TAG, "action queue restore failed; dropping action=%u",
+                         (unsigned)queued[index].action);
+            }
         }
-        if (brightness_replaced) {
+        if (replaced) {
             return;
         }
     }

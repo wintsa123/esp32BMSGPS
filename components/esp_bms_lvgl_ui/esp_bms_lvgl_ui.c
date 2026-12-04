@@ -110,39 +110,6 @@ const lv_color_t COLOR_STATUS_OK = LV_COLOR_MAKE(0x20, 0xe8, 0x7b);
 #if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
 const lv_color_t COLOR_CONTROLLER_VALUE = LV_COLOR_MAKE(0x20, 0xd7, 0x83);
 #endif
-const lv_color_t COLOR_SPEED_BAND_DARK = LV_COLOR_MAKE(0x00, 0x55, 0x94);
-const lv_color_t COLOR_SPEED_BAND_BLUE = LV_COLOR_MAKE(0x00, 0xb8, 0xf0);
-const lv_color_t COLOR_SPEED_BAND_IDLE = LV_COLOR_MAKE(0x27, 0x29, 0x2d);
-const lv_color_t COLOR_SPEED_BAND_DANGER = LV_COLOR_MAKE(0xc8, 0x24, 0x2f);
-const lv_color_t COLOR_SPEED_DIVIDER = LV_COLOR_MAKE(0x00, 0xc8, 0xf2);
-#if defined(CONFIG_IDF_TARGET_ESP32) && ESP_BMS_FEATURE_DASHBOARD_S1000RR
-extern const uint8_t speed_dashboard_static_landscape_rgb565_start[]
-    asm("_binary_speed_dashboard_static_landscape_rgb565_start");
-
-const lv_image_dsc_t SPEED_DASHBOARD_STATIC_LANDSCAPE = {
-    .header.magic = LV_IMAGE_HEADER_MAGIC,
-    .header.cf = LV_COLOR_FORMAT_RGB565,
-    .header.flags = 0,
-    .header.w = SPEED_DASHBOARD_STATIC_LANDSCAPE_WIDTH,
-    .header.h = SPEED_DASHBOARD_STATIC_LANDSCAPE_HEIGHT,
-    .header.stride = SPEED_DASHBOARD_STATIC_LANDSCAPE_WIDTH * sizeof(uint16_t),
-    .data_size = SPEED_DASHBOARD_STATIC_LANDSCAPE_BYTES,
-    .data = speed_dashboard_static_landscape_rgb565_start,
-};
-#endif
-#if ESP_BMS_FEATURE_GPS
-const lv_color_t COLOR_SPEED_GPS_OK = LV_COLOR_MAKE(0x43, 0xe3, 0x36);
-#endif
-const lv_color_t COLOR_FIREBLADE_RED = LV_COLOR_MAKE(0xf4, 0x18, 0x25);
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-const lv_color_t COLOR_FIREBLADE_BLACK = LV_COLOR_MAKE(0x05, 0x05, 0x05);
-const lv_color_t COLOR_FIREBLADE_BRIDGE = LV_COLOR_MAKE(0x33, 0x33, 0x33);
-const lv_color_t COLOR_FIREBLADE_MODE = LV_COLOR_MAKE(0x7f, 0x7f, 0x7e);
-const lv_color_t COLOR_FIREBLADE_GRAY = LV_COLOR_MAKE(0xdf, 0xe0, 0xe2);
-const lv_color_t COLOR_FIREBLADE_DANGER_BG = LV_COLOR_MAKE(0xff, 0xcf, 0xcf);
-const lv_color_t COLOR_FIREBLADE_GREEN = LV_COLOR_MAKE(0x08, 0xa8, 0x13);
-const lv_color_t COLOR_FIREBLADE_GEAR_BORDER = LV_COLOR_MAKE(0xc8, 0xc8, 0xc8);
-#endif
 const lv_color_t COLOR_SETTINGS_BG = LV_COLOR_MAKE(0x00, 0x00, 0x00);
 const lv_color_t COLOR_SETTINGS_CARD = LV_COLOR_MAKE(0x00, 0x00, 0x00);
 const lv_color_t COLOR_SETTINGS_LIST = LV_COLOR_MAKE(0x24, 0x24, 0x24);
@@ -182,25 +149,11 @@ const char *const BMS_SAFETY_KEYS_EN[ESP_BMS_BMS_SAFETY_COUNT] = {
     "Over-current", "Short circuit", "Cell delta", "Balancing",
 };
 
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-const char *const FIREBLADE_SCALE_LABELS[FIREBLADE_SCALE_LABEL_COUNT] = {
-    "0", "20", "40", "60", "80", "100", "120", "140", "160", "180",
-};
-#endif
-
 void clear_style(lv_obj_t *obj)
 {
     lv_obj_remove_style_all(obj);
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
 }
-
-#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
-bool dashboard_native_landscape_enabled(void)
-{
-    return s_ui.width == (int32_t)DASHBOARD_STATIC_CACHE_WIDTH &&
-           s_ui.height == (int32_t)DASHBOARD_STATIC_CACHE_HEIGHT;
-}
-#endif
 
 bool bms_native_landscape_enabled(void)
 {
@@ -262,8 +215,6 @@ void dashboard_static_cache_release_one(dashboard_static_cache_t *cache)
 static void dashboard_static_cache_release(void)
 {
     dashboard_static_cache_release_one(&s_ui.battery_static_cache);
-    dashboard_static_cache_release_one(&s_ui.fireblade_static_cache);
-    dashboard_static_cache_release_one(&s_ui.speed_static_cache);
 }
 
 bool dashboard_static_cache_finalize(dashboard_static_cache_t *cache,
@@ -1000,9 +951,6 @@ const settings_detail_row_t SETTINGS_SYSTEM_ROWS[SETTINGS_SYSTEM_ROWS_COUNT] = {
 #if ESP_BMS_FEATURE_AUDIO
     { "音量", "Volume", "调节提示音量", "Adjust beep volume", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_VOLUME },
 #endif
-    { "调节条位置", "Slider position", "中间", "Middle", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_LEVEL_POSITION },
-    { "启动动画", "Boot animation", "电量 / BMW / HONDA", "Battery / BMW / HONDA", ESP_BMS_LVGL_ACTION_NONE,
-      SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION },
     { "屏幕校准", "Touch calibration", "校准触摸位置", "Calibrate touch position", ESP_BMS_LVGL_ACTION_NONE, SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION },
     { "旋转屏幕", "Rotate screen", "点击操作", "Tap to act", ESP_BMS_LVGL_ACTION_ROTATE_DISPLAY, SETTINGS_SYSTEM_VIEW_ROOT },
     { "语言切换", "Language", "点击操作", "Tap to act", ESP_BMS_LVGL_ACTION_TOGGLE_LANGUAGE, SETTINGS_SYSTEM_VIEW_ROOT },
@@ -1039,8 +987,6 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     const bool had_last_snapshot = UI_FLAG(LAST_SNAPSHOT_VALID);
     const bool previous_bms_online = SNAPSHOT_FLAG(&s_ui.last_snapshot, BMS_ONLINE);
     const uint8_t previous_bms_type = s_ui.last_snapshot.bms_type;
-    const uint8_t previous_boot_animation_style =
-        s_ui.last_snapshot.boot_animation_style;
     const uint16_t previous_preset_range_km = s_ui.last_snapshot.preset_range_km;
     const uint32_t previous_capacity_estimate_mah = s_ui.last_snapshot.bms_capacity_estimate_mah;
     const bool previous_bluetooth_enabled = SNAPSHOT_FLAG(&s_ui.last_snapshot, BLUETOOTH_ENABLED);
@@ -1081,8 +1027,6 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     const bool dashboard_view_changed = !had_last_snapshot ||
                                         s_ui.last_snapshot.speed_unit != snapshot->speed_unit ||
                                         s_ui.last_snapshot.speed_source != snapshot->speed_source ||
-                                        s_ui.last_snapshot.speed_dashboard_style !=
-                                            snapshot->speed_dashboard_style ||
                                         s_ui.last_snapshot.gps_module_state !=
                                             snapshot->gps_module_state;
     const bool gps_view_changed = !had_last_snapshot ||
@@ -1114,6 +1058,10 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     memcpy(&s_ui.last_snapshot, snapshot, sizeof(s_ui.last_snapshot));
     UI_SET_FLAG(LAST_SNAPSHOT_VALID, true);
 
+    set_quick_brightness_value(snapshot->brightness_percent, false, true);
+    set_quick_volume_value(snapshot->volume_percent, false, true);
+    update_quick_item_colors(snapshot);
+
     set_header(snapshot);
     speed_page_sync(snapshot);
     set_dashboard(snapshot);
@@ -1124,7 +1072,6 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
         set_controller_dashboard(snapshot);
     }
 #endif
-    set_gps_dashboard(snapshot);
     set_cast_page(snapshot);
     set_music_page(snapshot);
 
@@ -1172,9 +1119,6 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     if (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_DASHBOARD &&
         dashboard_view_changed) {
         switch ((settings_dashboard_view_t)s_ui.settings_dashboard_view) {
-        case SETTINGS_DASHBOARD_VIEW_STYLE_LIST:
-            settings_show_controller_style_picker();
-            break;
         case SETTINGS_DASHBOARD_VIEW_SPEED_UNIT_LIST:
             settings_show_speed_unit_picker();
             break;
@@ -1191,12 +1135,6 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     }
     if (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_GPS && gps_view_changed) {
         settings_show_gps_detail();
-    }
-    if (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_SYSTEM &&
-        s_ui.settings_system_view == (uint8_t)SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION &&
-        (!had_last_snapshot ||
-         previous_boot_animation_style != snapshot->boot_animation_style)) {
-        settings_show_system_view(SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION);
     }
 }
 
@@ -1230,11 +1168,8 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     }
     const esp_bms_lvgl_action_event_t pending_event = s_ui.pending_event;
     const bool settings_visible = s_ui.settings_page && !lv_obj_has_flag(s_ui.settings_page, LV_OBJ_FLAG_HIDDEN);
-    const bool settings_boot_preview_active =
-        s_ui.settings_boot_preview_timer != NULL;
     const bool screen_locked = UI_FLAG(SCREEN_LOCKED);
     const bool rotate_toast_active = UI_FLAG(QUICK_ROTATE_TOAST_ACTIVE);
-    const uint8_t quick_level_position = s_ui.quick_level_position;
     const quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT] = {
         s_ui.quick_layouts[QUICK_LAYOUT_PORTRAIT],
         s_ui.quick_layouts[QUICK_LAYOUT_LANDSCAPE],
@@ -1254,7 +1189,6 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
         s_ui.quick_level_save_timer = NULL;
     }
     screen_unlock_timer_cancel();
-    settings_boot_preview_timer_cancel();
     settings_bms_popup_close();
     settings_restore_popup_close();
     if (s_ui.settings_swipe_indicator) {
@@ -1273,7 +1207,6 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     memset(&s_ui, 0, sizeof(s_ui));
     s_ui.display = display;
     s_ui.pending_event = pending_event;
-    s_ui.quick_level_position = quick_level_position;
     memcpy(s_ui.quick_layouts, quick_layouts, sizeof(s_ui.quick_layouts));
     if (snapshot) {
         memcpy(&s_ui.last_snapshot, snapshot, sizeof(s_ui.last_snapshot));
@@ -1283,10 +1216,7 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     UI_SET_FLAG(SCREEN_LOCKED, screen_locked);
     create_screen(display);
     move_to_page(page, false);
-    if (settings_boot_preview_active) {
-        show_settings_view();
-        settings_show_system_view(SETTINGS_SYSTEM_VIEW_BOOT_ANIMATION);
-    } else if (settings_visible) {
+    if (settings_visible) {
         show_settings_view();
         if (settings_detail_id != (uint8_t)SETTINGS_DETAIL_NONE &&
             settings_detail_is_enabled((settings_detail_id_t)settings_detail_id)) {
@@ -1343,7 +1273,6 @@ esp_err_t esp_bms_lvgl_ui_suspend(void)
         s_ui.quick_level_save_timer = NULL;
     }
     screen_unlock_timer_cancel();
-    settings_boot_preview_timer_cancel();
     settings_bms_popup_close();
     settings_restore_popup_close();
     if (s_ui.settings_swipe_indicator) {
@@ -1443,7 +1372,6 @@ static bool native_focus_callback(lv_event_cb_t callback)
            callback == settings_preset_range_confirm_event_cb ||
            callback == settings_controller_confirm_event_cb ||
            callback == settings_controller_value_event_cb ||
-           callback == settings_controller_style_option_event_cb ||
            callback == settings_speed_unit_button_event_cb ||
            callback == settings_speed_unit_option_event_cb ||
 #if ESP_BMS_FEATURE_GPS && ESP_BMS_FEATURE_CONTROLLER
@@ -1455,10 +1383,7 @@ static bool native_focus_callback(lv_event_cb_t callback)
            callback == settings_bms_type_button_event_cb ||
            callback == settings_bms_bind_confirm_cancel_event_cb ||
            callback == settings_bms_bind_confirm_accept_event_cb ||
-           callback == settings_bms_ble_refresh_event_cb ||
-           callback == settings_system_position_option_event_cb ||
-           callback == settings_boot_preview_button_event_cb ||
-           callback == settings_boot_animation_option_event_cb;
+           callback == settings_bms_ble_refresh_event_cb;
 }
 
 static bool native_focusable(lv_obj_t *obj)
@@ -1695,9 +1620,6 @@ esp_err_t esp_bms_lvgl_ui_remote_action(esp_bms_lvgl_action_t action)
         ESP_RETURN_ON_FALSE(s_touch_calibration_supported, ESP_ERR_NOT_SUPPORTED, TAG, "touch calibration unavailable");
         show_settings_view();
         settings_show_system_view(SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION);
-    } else if (action == ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION) {
-        s_ui.quick_level_position = (s_ui.quick_level_position + 1U) % QUICK_LEVEL_POSITION_COUNT;
-        refresh_quick_level_layouts();
     } else if (action == ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION) {
         queue_action(action);
         settings_show_detail(SETTINGS_DETAIL_SYSTEM);
