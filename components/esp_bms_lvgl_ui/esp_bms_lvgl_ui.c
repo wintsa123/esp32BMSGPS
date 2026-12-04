@@ -1413,7 +1413,6 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     const bool settings_visible = s_ui.settings_page && !lv_obj_has_flag(s_ui.settings_page, LV_OBJ_FLAG_HIDDEN);
     const bool screen_locked = UI_FLAG(SCREEN_LOCKED);
     const bool rotate_toast_active = UI_FLAG(QUICK_ROTATE_TOAST_ACTIVE);
-    const uint8_t quick_level_position = s_ui.quick_level_position;
     const uint8_t phone_volume = s_ui.quick_phone_volume_percent;
     const bool phone_volume_enabled = s_ui.quick_phone_volume_enabled;
     const quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT] = {
@@ -1453,7 +1452,6 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     memset(&s_ui, 0, sizeof(s_ui));
     s_ui.display = display;
     s_ui.pending_event = pending_event;
-    s_ui.quick_level_position = quick_level_position;
     s_ui.quick_phone_volume_percent = phone_volume;
     s_ui.quick_phone_volume_enabled = phone_volume_enabled;
     memcpy(s_ui.quick_layouts, quick_layouts, sizeof(s_ui.quick_layouts));
@@ -1632,8 +1630,7 @@ static bool native_focus_callback(lv_event_cb_t callback)
            callback == settings_bms_type_button_event_cb ||
            callback == settings_bms_bind_confirm_cancel_event_cb ||
            callback == settings_bms_bind_confirm_accept_event_cb ||
-           callback == settings_bms_ble_refresh_event_cb ||
-           callback == settings_system_position_option_event_cb;
+           callback == settings_bms_ble_refresh_event_cb;
 }
 
 static bool native_focusable(lv_obj_t *obj)
@@ -1870,9 +1867,6 @@ esp_err_t esp_bms_lvgl_ui_remote_action(esp_bms_lvgl_action_t action)
         ESP_RETURN_ON_FALSE(s_touch_calibration_supported, ESP_ERR_NOT_SUPPORTED, TAG, "touch calibration unavailable");
         show_settings_view();
         settings_show_system_view(SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION);
-    } else if (action == ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION) {
-        s_ui.quick_level_position = (s_ui.quick_level_position + 1U) % QUICK_LEVEL_POSITION_COUNT;
-        refresh_quick_level_layouts();
     } else if (action == ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION) {
         queue_action(action);
         settings_show_detail(SETTINGS_DETAIL_SYSTEM);

@@ -148,7 +148,7 @@ class CompanionService : Service(), LocationListener {
                 progress=progress?.copy(reliable=false,offRoute=false)
                 navigationStatus="GPS 信号中断，等待可靠定位"
             }
-            CompanionMusic.refresh(this@CompanionService)
+            val media = CompanionMusic.refresh(this@CompanionService).copy(positionMs = 0)
             val host = rememberedWifiHost(this@CompanionService)
             if ((ble.connected || host != null || (previewVisible && navigator != null)) && sending.compareAndSet(false,true)) {
                 val epoch = generation.get()

@@ -1,6 +1,7 @@
 """Compile the real remote dispatcher with fake transport and display queue."""
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,8 +9,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 class RemoteControlsTest(unittest.TestCase):
+    def test_slider_position_control_is_removed_from_esp_ui(self):
+        ui_source = (ROOT / 'components/esp_bms_lvgl_ui/esp_bms_lvgl_ui.c').read_text(encoding='utf-8')
+        quick_panel = (ROOT / 'components/esp_bms_lvgl_ui/ui_quick_panel.c').read_text(encoding='utf-8')
+        settings = (ROOT / 'components/esp_bms_lvgl_ui/ui_settings.c').read_text(encoding='utf-8')
+        settings_system = (ROOT / 'components/esp_bms_lvgl_ui/ui_settings_system.c').read_text(encoding='utf-8')
+        action_header = (ROOT / 'components/esp_bms_lvgl_ui/include/esp_bms_lvgl_ui.h').read_text(encoding='utf-8')
+
+        self.assertNotIn('调节条位置', ui_source + settings + settings_system)
+        self.assertNotIn('quick_level_position', quick_panel + ui_source + settings + settings_system)
+        self.assertNotIn('quick_layout_move_levels', quick_panel)
+        self.assertNotIn('QUICK_DRAG_TARGET_LEVELS', quick_panel)
+        self.assertNotIn('CYCLE_LEVEL_POSITION', action_header)
+        self.assertIn('track_x = (s_ui.width - track_w) / 2;', quick_panel)
+        self.assertIn('track_y = (s_ui.height - track_h) / 2;', quick_panel)
+
     def test_dispatch_and_manifest(self):
         source = (ROOT / 'components/esp_bms_idf_runtime/esp_bms_remote_controls.inc').read_text(encoding='utf-8')
+        self.assertNotIn('level_position', source)
         actions = sorted(a for a in set(re.findall(r'ESP_BMS_LVGL_ACTION_\w+', source)) if '_EVENT_FLAG_' not in a)
         harness = r'''
 #include <assert.h>
@@ -61,7 +78,10 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             c = Path(tmp) / 'check.c'; c.write_text(harness, encoding='utf-8')
             exe = Path(tmp) / ('check.exe' if os.name == 'nt' else 'check')
-            subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
+            compiler = shutil.which('cc') or shutil.which('gcc')
+            if not compiler:
+                self.skipTest('A C compiler is required for the remote-controls harness')
+            subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
             result = subprocess.run([str(exe)], check=True, capture_output=True, encoding='utf-8')
             import json
             groups = [json.loads(line)['controls'] for line in result.stdout.splitlines()]

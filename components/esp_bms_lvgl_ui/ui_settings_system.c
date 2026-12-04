@@ -584,17 +584,6 @@ void settings_system_slider_event_cb(lv_event_t *event)
     }
 }
 
-void settings_system_position_option_event_cb(lv_event_t *event)
-{
-    if (lv_event_get_code(event) != LV_EVENT_CLICKED || UI_FLAG(SETTINGS_SWIPE_CONSUMED)) {
-        return;
-    }
-    s_ui.quick_level_position =
-        (uint8_t)(uintptr_t)lv_event_get_user_data(event);
-    refresh_quick_level_layouts();
-    settings_show_system_view(SETTINGS_SYSTEM_VIEW_LEVEL_POSITION);
-}
-
 static void settings_calibration_target_place(void)
 {
     if (!s_ui.settings_calibration_target || s_ui.settings_calibration_target_index >= 4U) {
@@ -773,10 +762,6 @@ void settings_show_system_view(settings_system_view_t view)
         settings_show_system_slider(QUICK_LEVEL_VOLUME);
         break;
 #endif
-    case SETTINGS_SYSTEM_VIEW_LEVEL_POSITION:
-        label_set_text_if_changed(s_ui.settings_detail_title, ui_t("调节条位置", "Slider position"));
-        settings_show_system_position();
-        break;
     case SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION:
         label_set_text_if_changed(s_ui.settings_detail_title, ui_t("屏幕校准", "Touch calibration"));
         settings_show_touch_calibration();

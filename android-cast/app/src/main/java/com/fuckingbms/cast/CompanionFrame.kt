@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.text.TextPaint
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 internal object CompanionFrame {
@@ -121,5 +122,31 @@ internal object CompanionFrame {
             }
             offset = end
         }
+    }
+
+    private val musicLineSeparators = Regex("[\\u0009-\\u000d\\u0085\\u2028\\u2029]+")
+
+    private fun musicLine(value: String, paint: TextPaint, width: Int): StaticLayout {
+        fun layout(text: String): StaticLayout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setUseLineSpacingFromFallbacks(true)
+            .setMaxLines(1)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+
+        val initial = layout(value)
+        if (initial.getEllipsisCount(0) == 0) return initial
+
+        // ?????????????????????????????????
+        val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(value) }
+        val end = initial.getEllipsisStart(0)
+        var cut = if (boundaries.isBoundary(end)) end else boundaries.preceding(end)
+        while (cut > 0) {
+            val candidate = layout(value.substring(0, cut).trimEnd() + "?")
+            if (candidate.getEllipsisCount(0) == 0) return candidate
+            cut = boundaries.previous()
+        }
+        return layout("?")
     }
 }

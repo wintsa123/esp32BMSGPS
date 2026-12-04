@@ -183,9 +183,6 @@ static quick_tile_rect_t *quick_layout_rect_for_target(quick_panel_layout_t *lay
     if (!layout) {
         return NULL;
     }
-    if (target_kind == QUICK_DRAG_TARGET_LEVELS) {
-        return &layout->levels;
-    }
     if (target_kind == QUICK_DRAG_TARGET_ITEM && target_index < QUICK_PANEL_BUTTON_COUNT) {
         return &layout->items[target_index];
     }
@@ -195,9 +192,6 @@ static quick_tile_rect_t *quick_layout_rect_for_target(quick_panel_layout_t *lay
 static lv_obj_t *quick_layout_obj_for_target(quick_drag_target_kind_t target_kind,
                                              uint8_t target_index)
 {
-    if (target_kind == QUICK_DRAG_TARGET_LEVELS) {
-        return s_ui.quick_level_group;
-    }
     if (target_kind == QUICK_DRAG_TARGET_ITEM && target_index < QUICK_PANEL_BUTTON_COUNT) {
         return s_ui.quick_panel_items[target_index];
     }
@@ -243,9 +237,9 @@ static void quick_layout_find_drop_target(quick_panel_layout_t *layout,
     uint8_t best_index = 0;
     int32_t best_distance = INT32_MAX;
 
-    for (uint32_t slot = 0; slot < QUICK_PANEL_CONTROL_COUNT; ++slot) {
-        const quick_drag_target_kind_t kind = slot == 0 ? QUICK_DRAG_TARGET_LEVELS : QUICK_DRAG_TARGET_ITEM;
-        const uint8_t index = slot == 0 ? 0 : (uint8_t)(slot - 1U);
+    for (uint32_t slot = 0; slot < QUICK_PANEL_BUTTON_COUNT; ++slot) {
+        const quick_drag_target_kind_t kind = QUICK_DRAG_TARGET_ITEM;
+        const uint8_t index = (uint8_t)slot;
         quick_tile_rect_t *rect = quick_layout_rect_for_target(layout, kind, index);
         if (!rect) {
             continue;
@@ -271,46 +265,6 @@ static void quick_layout_find_drop_target(quick_panel_layout_t *layout,
     }
 }
 
-static bool quick_layout_move_levels(quick_panel_layout_t *layout, int32_t x, int32_t y)
-{
-    const quick_tile_rect_t current = layout->levels;
-    const int32_t row_pitch = current.h - current.w;
-    const int32_t cols = s_ui.width < s_ui.height ? 2 : QUICK_PANEL_GRID_COLS;
-    const int32_t rows = QUICK_PANEL_GRID_SLOT_COUNT / cols;
-    const int32_t grid_left = (s_ui.width - ((cols - 1) * row_pitch + current.w)) / 2;
-    const int32_t grid_top = (s_ui.height - ((rows - 1) * row_pitch + current.w)) / 2;
-    quick_tile_rect_t target = current;
-    int32_t best_distance = quick_rect_center_distance_sq(&target, x, y);
-
-    // 相邻两行成组。板型裁剪掉部分按钮后，空格也可以接收滑杆。
-    for (int32_t row = 0; row < rows; row += 2) {
-        for (int32_t col = 0; col < cols; ++col) {
-            quick_tile_rect_t candidate = current;
-            candidate.x = grid_left + col * row_pitch;
-            candidate.y = grid_top + row * row_pitch;
-            const int32_t distance = quick_rect_center_distance_sq(&candidate, x, y);
-            if (distance < best_distance) {
-                best_distance = distance;
-                target = candidate;
-            }
-        }
-    }
-    if (target.x == current.x && target.y == current.y) {
-        return false;
-    }
-
-    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
-        quick_tile_rect_t *item = &layout->items[index];
-        if (quick_rect_contains_point(&target, item->x, item->y)) {
-            item->x = current.x;
-            item->y += current.y - target.y;
-            quick_obj_animate_to_rect(s_ui.quick_panel_items[index], item);
-        }
-    }
-    layout->levels = target;
-    return true;
-}
-
 static bool quick_layout_update_drag_sort(void)
 {
     if (!s_ui.quick_drag_obj || !UI_FLAG(QUICK_DRAG_MOVED)) {
@@ -327,10 +281,6 @@ static bool quick_layout_update_drag_sort(void)
     // 本次按压事件设置的新坐标尚未经过布局刷新。
     const int32_t center_x = lv_obj_get_style_x(s_ui.quick_drag_obj, LV_PART_MAIN) + lv_obj_get_width(s_ui.quick_drag_obj) / 2;
     const int32_t center_y = lv_obj_get_style_y(s_ui.quick_drag_obj, LV_PART_MAIN) + lv_obj_get_height(s_ui.quick_drag_obj) / 2;
-    if (s_ui.quick_drag_target_kind == QUICK_DRAG_TARGET_LEVELS) {
-        return quick_layout_move_levels(layout, center_x, center_y);
-    }
-
     quick_drag_target_kind_t target_kind = QUICK_DRAG_TARGET_NONE;
     uint8_t target_index = 0;
     quick_layout_find_drop_target(layout, center_x, center_y, &target_kind, &target_index);
@@ -384,27 +334,6 @@ uint8_t quick_level_current_value(quick_level_kind_t kind)
         return s_ui.quick_volume_percent;
     default:
         return s_ui.quick_brightness_percent;
-    }
-}
-
-quick_level_position_t quick_level_position(void)
-{
-    return s_ui.quick_level_position < QUICK_LEVEL_POSITION_COUNT ?
-               (quick_level_position_t)s_ui.quick_level_position :
-               QUICK_LEVEL_POSITION_MIDDLE;
-}
-
-const char *quick_level_position_text(void)
-{
-    const bool portrait = s_ui.width < s_ui.height;
-    switch (quick_level_position()) {
-    case QUICK_LEVEL_POSITION_START:
-        return portrait ? ui_t("左边", "Left") : ui_t("上面", "Top");
-    case QUICK_LEVEL_POSITION_END:
-        return portrait ? ui_t("右边", "Right") : ui_t("下面", "Bottom");
-    case QUICK_LEVEL_POSITION_MIDDLE:
-    default:
-        return ui_t("中间", "Middle");
     }
 }
 
@@ -1736,22 +1665,8 @@ static void quick_level_overlay_layout(void)
     int32_t track_y = (s_ui.height - track_h) / 2;
 
     if (horizontal) {
-        const int32_t top_y = 36;
-        const int32_t bottom_y = s_ui.height - track_h - 28;
-        if (quick_level_position() == QUICK_LEVEL_POSITION_START) {
-            track_y = top_y;
-        } else if (quick_level_position() == QUICK_LEVEL_POSITION_END) {
-            track_y = bottom_y;
-        }
         track_y = clamp_i32(track_y, 4, s_ui.height - track_h - 4);
     } else {
-        const int32_t left_x = 28;
-        const int32_t right_x = s_ui.width - track_w - 28;
-        if (quick_level_position() == QUICK_LEVEL_POSITION_START) {
-            track_x = left_x;
-        } else if (quick_level_position() == QUICK_LEVEL_POSITION_END) {
-            track_x = right_x;
-        }
         track_x = clamp_i32(track_x, 4, s_ui.width - track_w - 4);
     }
 
@@ -1883,22 +1798,6 @@ void quick_level_event_cb(lv_event_t *event)
     const lv_event_code_t code = lv_event_get_code(event);
     lv_obj_t *tile = lv_event_get_target(event);
     if (!UI_FLAG(QUICK_PANEL_INTERACTIVE)) {
-        return;
-    }
-
-    if (UI_FLAG(QUICK_EDIT_MODE)) {
-        lv_obj_t *group = s_ui.quick_level_group;
-        if (code == LV_EVENT_PRESSED) {
-            quick_tile_set_scale(group, QUICK_TILE_SCALE_PRESSED);
-        } else if (code == LV_EVENT_PRESSING) {
-            quick_drag_update();
-        } else if (code == LV_EVENT_LONG_PRESSED) {
-            quick_tile_set_scale(group, QUICK_TILE_SCALE_LONG);
-            quick_drag_begin(group, QUICK_DRAG_TARGET_LEVELS, 0);
-        } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-            quick_tile_set_scale(group, QUICK_TILE_SCALE_NORMAL);
-            (void)quick_drag_end();
-        }
         return;
     }
 

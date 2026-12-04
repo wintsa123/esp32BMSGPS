@@ -18,6 +18,8 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.Button
+import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -39,7 +41,7 @@ internal class InstrumentMarketActivity : Activity() {
     private lateinit var restoreButton: Button
     private lateinit var refreshCatalogButton: Button
     private lateinit var catalogStatus: TextView
-    private lateinit var entries: LinearLayout
+    private lateinit var entries: GridLayout
     private lateinit var notice: TextView
     private lateinit var progress: ProgressBar
     private lateinit var backButton: Button
@@ -137,7 +139,11 @@ internal class InstrumentMarketActivity : Activity() {
         body.addSpaced(catalogControls)
         catalogStatus = label("", 14, theme.muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         body.addSpaced(catalogStatus)
-        entries = column()
+        entries = GridLayout(this).apply {
+            columnCount = 3
+            useDefaultMargins = false
+            alignmentMode = GridLayout.ALIGN_BOUNDS
+        }
         body.addView(entries)
 
         setContentView(root)
@@ -257,7 +263,7 @@ internal class InstrumentMarketActivity : Activity() {
 
     private fun apply(item: InstrumentTheme) {
         val target = host ?: return
-        if (item.sha256 !in downloaded || !canChangeTheme()) return
+        if (item.sha256 !in downloaded || !canApplyTheme()) return
         changeTheme(Operation.APPLY) { sent ->
             val bytes = readPackage(item) ?: throw PackageUnavailable()
             api.apply(target, item, bytes, sent)
@@ -305,6 +311,8 @@ internal class InstrumentMarketActivity : Activity() {
 
     private fun canChangeTheme() = host != null && activeId != null && !loadingDevice && operation == null
 
+    private fun canApplyTheme() = host != null && operation == null
+
     private fun render() {
         val active = activeId
         current.text = when {
@@ -329,20 +337,37 @@ internal class InstrumentMarketActivity : Activity() {
         catalogStatus.visibility = if (catalogStatus.text.isEmpty()) View.GONE else View.VISIBLE
         entries.removeAllViews()
         catalog?.themes.orEmpty().forEach { item ->
-            val row = card(entries)
-            row.addView(label(item.name(english), 17, theme.text, true))
+            val tile = column().apply {
+                background = rounded(theme.surface, 8)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+            val image = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = text("${item.name(english)} 仪表预览", "${item.name(english)} instrument preview")
+                setImageResource(if (item.id.contains("fireblade", ignoreCase = true))
+                    R.drawable.instrument_market_fireblade else R.drawable.instrument_market_s1000rr)
+            }
+            tile.addView(image, LinearLayout.LayoutParams(-1, dp(76)))
+            tile.addSpaced(label(item.name(english), 15, theme.text, true))
             when {
-                active == item.id -> row.addSpaced(label(text("使用中", "Active"), 14, theme.primary))
+                active == item.id -> tile.addSpaced(label(text("使用中", "Active"), 14, theme.primary))
                 item.sha256 in downloaded -> {
-                    row.addSpaced(label(text("已下载", "Downloaded"), 14, theme.muted))
-                    row.addSpaced(button(text("应用到 ESP32", "Apply to ESP32"), true) { apply(item) }.apply {
-                        available(canChangeTheme())
+                    tile.addSpaced(label(text("已下载", "Downloaded"), 13, theme.muted))
+                    tile.addSpaced(button(text("应用", "Apply"), true) { apply(item) }.apply {
+                        available(canApplyTheme())
                     })
                 }
-                else -> row.addSpaced(button(text("下载", "Download"), true) { download(item) }.apply {
+                else -> tile.addSpaced(button(text("下载", "Download"), true) { download(item) }.apply {
                     available(!loadingCatalog && operation == null)
                 })
             }
+            entries.addView(tile, GridLayout.LayoutParams(
+                GridLayout.spec(GridLayout.UNDEFINED, 1f), GridLayout.spec(GridLayout.UNDEFINED, 1f),
+            ).apply {
+                width = 0
+                height = -2
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            })
         }
     }
 

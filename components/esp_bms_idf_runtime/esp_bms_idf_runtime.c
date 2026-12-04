@@ -7901,7 +7901,6 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
     case ESP_BMS_LVGL_ACTION_SHOW_DASHBOARD:
     case ESP_BMS_LVGL_ACTION_SHOW_QUICK_MENU:
     case ESP_BMS_LVGL_ACTION_SHOW_SETTINGS:
-    case ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION:
     case ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION:
     case ESP_BMS_LVGL_ACTION_ADD_TOUCH_CALIBRATION_SAMPLE:
     case ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION:
@@ -7983,8 +7982,6 @@ const char *esp_bms_idf_runtime_action_name(esp_bms_lvgl_action_t action)
         return "enable-bluetooth-advertising";
     case ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH:
         return "toggle-phone-bluetooth";
-    case ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION:
-        return "cycle-level-position";
     case ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION:
         return "start-touch-calibration";
     case ESP_BMS_LVGL_ACTION_ADD_TOUCH_CALIBRATION_SAMPLE:

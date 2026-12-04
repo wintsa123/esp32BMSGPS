@@ -26,7 +26,6 @@ static const remote_control_t REMOTE_CONTROLS[] = {
     {"display", "dashboard", "显示仪表首页", "Show dashboard", ESP_BMS_LVGL_ACTION_SHOW_DASHBOARD, 0, 0, 0, false},
     {"display", "settings", "显示设备设置", "Show device settings", ESP_BMS_LVGL_ACTION_SHOW_SETTINGS, 0, 0, 0, false},
     {"display", "quick_menu", "开关快捷菜单", "Toggle quick menu", ESP_BMS_LVGL_ACTION_SHOW_QUICK_MENU, 0, 0, 0, false},
-    {"display", "level_position", "切换调节条位置", "Cycle slider position", ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION, 0, 0, 0, false},
     {"system", "calibrate", "开始触屏校准（在设备上点选）", "Start calibration (tap device targets)", ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION, 0, 0, 0, false},
     {"system", "calibrate_cancel", "取消触屏校准", "Cancel calibration", ESP_BMS_LVGL_ACTION_CANCEL_TOUCH_CALIBRATION, 0, 0, 0, false},
 };

@@ -203,7 +203,6 @@ typedef enum {
 
 typedef enum {
     QUICK_DRAG_TARGET_NONE = 0,
-    QUICK_DRAG_TARGET_LEVELS,
     QUICK_DRAG_TARGET_ITEM,
 } quick_drag_target_kind_t;
 
@@ -338,8 +337,6 @@ _Static_assert(ESP_BMS_LVGL_ACTION_SELECT_BMS_JBD == 15,
 _Static_assert(ESP_BMS_LVGL_ACTION_SELECT_BMS_DALY == 16,
                "esp_bms_lvgl_action_t value changed; update C action consumers too");
 _Static_assert(ESP_BMS_LVGL_ACTION_ENABLE_BLUETOOTH_ADVERTISING == 17,
-               "esp_bms_lvgl_action_t value changed; update C action consumers too");
-_Static_assert(ESP_BMS_LVGL_ACTION_CYCLE_LEVEL_POSITION == 18,
                "esp_bms_lvgl_action_t value changed; update C action consumers too");
 _Static_assert(ESP_BMS_LVGL_ACTION_START_TOUCH_CALIBRATION == 19,
                "esp_bms_lvgl_action_t value changed; update C action consumers too");
@@ -619,7 +616,6 @@ typedef struct {
     uint8_t settings_system_slider_kind;
     uint8_t settings_calibration_target_index;
     uint8_t quick_level_overlay_kind;
-    uint8_t quick_level_position;
     uint8_t quick_brightness_percent;
     uint8_t quick_volume_percent;
     uint8_t quick_phone_volume_percent;
@@ -639,12 +635,6 @@ typedef enum {
     QUICK_LEVEL_VOLUME = 1,
     QUICK_LEVEL_PHONE_VOLUME = 2,
 } quick_level_kind_t;
-typedef enum {
-    QUICK_LEVEL_POSITION_MIDDLE = 0,
-    QUICK_LEVEL_POSITION_END = 1,
-    QUICK_LEVEL_POSITION_START = 2,
-    QUICK_LEVEL_POSITION_COUNT = 3,
-} quick_level_position_t;
 typedef enum {
     QUICK_ITEM_BLUETOOTH = 0,
     QUICK_ITEM_HOTSPOT,
@@ -682,7 +672,6 @@ typedef enum {
     SETTINGS_SYSTEM_VIEW_ROOT = 0,
     SETTINGS_SYSTEM_VIEW_BRIGHTNESS,
     SETTINGS_SYSTEM_VIEW_VOLUME,
-    SETTINGS_SYSTEM_VIEW_LEVEL_POSITION,
     SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION,
 } settings_system_view_t;
 typedef struct {
@@ -869,8 +858,6 @@ int32_t abs_i32(int32_t value);
 int32_t clamp_i32(int32_t value, int32_t min_value, int32_t max_value);
 quick_panel_layout_t *quick_layout_ensure_current(void);
 uint8_t quick_level_current_value(quick_level_kind_t kind);
-quick_level_position_t quick_level_position(void);
-const char *quick_level_position_text(void);
 void quick_level_queue_value(quick_level_kind_t kind, uint8_t value, bool committed);
 uint8_t quick_level_snap_drag_value(quick_level_kind_t kind, int32_t value);
 void set_quick_brightness_value(uint8_t brightness_percent, bool queue, bool committed);
@@ -947,7 +934,6 @@ void settings_show_bms_bind_confirm(const esp_bms_bms_scan_candidate_t *candidat
 const settings_detail_row_t *settings_detail_rows_for_id(settings_detail_id_t detail_id, size_t *count);
 lv_obj_t *settings_detail_row(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h, const settings_detail_row_t *row);
 void settings_show_system_slider(quick_level_kind_t kind);
-void settings_show_system_position(void);
 lv_obj_t *settings_option_card(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h, const settings_option_t *option);
 bool settings_ble_candidate_rows_changed( const esp_bms_bms_scan_candidate_t *previous, uint8_t previous_count, const esp_bms_bms_scan_candidate_t *current, uint8_t current_count);
 bool settings_controller_candidate_rows_changed( const esp_bms_dashboard_snapshot_t *previous, const esp_bms_dashboard_snapshot_t *current);
@@ -990,7 +976,6 @@ void settings_bms_bind_confirm_accept_event_cb(lv_event_t *event);
 void settings_bms_ble_candidate_event_cb(lv_event_t *event);
 void settings_bms_ble_refresh_event_cb(lv_event_t *event);
 void settings_system_slider_event_cb(lv_event_t *event);
-void settings_system_position_option_event_cb(lv_event_t *event);
 void settings_calibration_start_timer_cancel(void);
 void settings_show_system_view(settings_system_view_t view);
 void settings_show_detail(settings_detail_id_t detail_id);

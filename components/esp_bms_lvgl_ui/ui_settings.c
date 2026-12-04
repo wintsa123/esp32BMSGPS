@@ -2024,10 +2024,7 @@ lv_obj_t *settings_detail_row(lv_obj_t *parent,
     lv_obj_set_style_text_color(title, COLOR_SETTINGS_TEXT, LV_PART_MAIN);
 
     if (has_subtitle) {
-        const char *subtitle_text =
-            row->system_view == SETTINGS_SYSTEM_VIEW_LEVEL_POSITION
-                ? quick_level_position_text()
-                : ui_t(row->subtitle, row->subtitle_en);
+        const char *subtitle_text = ui_t(row->subtitle, row->subtitle_en);
         lv_obj_t *subtitle = label(box,
                                    settings_scaled_px(12),
                                    text_y + title_h + text_gap,
@@ -2109,47 +2106,6 @@ void settings_show_system_slider(quick_level_kind_t kind)
     lv_obj_add_event_cb(s_ui.settings_system_slider, settings_system_slider_event_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_ui.settings_system_slider, settings_system_slider_event_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_ui.settings_system_slider, settings_system_slider_event_cb, LV_EVENT_RELEASED, NULL);
-}
-
-void settings_show_system_position(void)
-{
-    const bool portrait = s_ui.width < s_ui.height;
-    const char *labels[QUICK_LEVEL_POSITION_COUNT] = {
-        ui_t("中间", "Middle"),
-        portrait ? ui_t("右边", "Right") : ui_t("下面", "Bottom"),
-        portrait ? ui_t("左边", "Left") : ui_t("上面", "Top"),
-    };
-    lv_obj_t *description = label(s_ui.settings_detail, 12, 18, s_ui.width - 24, 24, &settings_zh_13);
-    lv_label_set_text(description, ui_t("选择快捷调节条出现的位置", "Choose where the quick slider appears"));
-    lv_label_set_long_mode(description, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(description, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_color(description, COLOR_SETTINGS_MUTED, LV_PART_MAIN);
-
-    const int32_t gap = 8;
-    const int32_t x = 12;
-    const int32_t button_w = (s_ui.width - 24 - (gap * 2)) / 3;
-    for (uint8_t index = 0; index < QUICK_LEVEL_POSITION_COUNT; ++index) {
-        lv_obj_t *button = panel(s_ui.settings_detail,
-                                 x + ((button_w + gap) * index),
-                                 64,
-                                 button_w,
-                                 56,
-                                 index == s_ui.quick_level_position ? COLOR_SWITCH_ACTIVE : COLOR_SETTINGS_CARD);
-        lv_obj_set_style_radius(button, 8, LV_PART_MAIN);
-        lv_obj_set_style_border_width(button, 1, LV_PART_MAIN);
-        lv_obj_set_style_border_color(button,
-                                      index == s_ui.quick_level_position ? COLOR_SWITCH_ACTIVE : COLOR_SETTINGS_BORDER,
-                                      LV_PART_MAIN);
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(button,
-                            settings_system_position_option_event_cb,
-                            LV_EVENT_CLICKED,
-                            (void *)(uintptr_t)index);
-        lv_obj_t *button_label = label(button, 2, 17, button_w - 4, 22, &settings_zh_13);
-        lv_label_set_text(button_label, labels[index]);
-        lv_obj_set_style_text_align(button_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_set_style_text_color(button_label, COLOR_SETTINGS_TEXT, LV_PART_MAIN);
-    }
 }
 
 lv_obj_t *settings_option_card(lv_obj_t *parent,
