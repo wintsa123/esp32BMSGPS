@@ -1847,8 +1847,7 @@ void create_screen(lv_display_t *display)
     quick_level_group_create(s_ui.quick_panel, &quick_layout->levels);
 
     const int32_t quick_edit_size = quick_edit_button_size();
-    const int32_t quick_edit_icon_size =
-        settings_uses_s3_layout() ? quick_edit_size : quick_edit_size - 8;
+    const int32_t quick_edit_icon_size = quick_edit_size - 8;
     s_ui.quick_edit_button = panel(s_ui.quick_panel,
                                    s_ui.width - quick_edit_size - 8,
                                    8,

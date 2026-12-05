@@ -7,6 +7,14 @@
 /* 文件内前向声明 */
 static void quick_edit_set_pressed(bool pressed);
 static void quick_level_apply_pointer_value(quick_level_kind_t kind, uint8_t value, bool committed);
+static void quick_connectivity_toggle(uint32_t index);
+static void quick_connectivity_timer_cb(lv_timer_t *timer);
+
+enum {
+    QUICK_CONNECTIVITY_DEBOUNCE_MS = 320,
+    QUICK_CONNECTIVITY_RETRY_MS = 60,
+    QUICK_CONNECTIVITY_TIMEOUT_MS = 2400,
+};
 
 static bool quick_level_tile_is_horizontal(void)
 {
@@ -183,6 +191,9 @@ static quick_tile_rect_t *quick_layout_rect_for_target(quick_panel_layout_t *lay
     if (!layout) {
         return NULL;
     }
+    if (target_kind == QUICK_DRAG_TARGET_LEVELS) {
+        return &layout->levels;
+    }
     if (target_kind == QUICK_DRAG_TARGET_ITEM && target_index < QUICK_PANEL_BUTTON_COUNT) {
         return &layout->items[target_index];
     }
@@ -192,6 +203,9 @@ static quick_tile_rect_t *quick_layout_rect_for_target(quick_panel_layout_t *lay
 static lv_obj_t *quick_layout_obj_for_target(quick_drag_target_kind_t target_kind,
                                              uint8_t target_index)
 {
+    if (target_kind == QUICK_DRAG_TARGET_LEVELS) {
+        return s_ui.quick_level_group;
+    }
     if (target_kind == QUICK_DRAG_TARGET_ITEM && target_index < QUICK_PANEL_BUTTON_COUNT) {
         return s_ui.quick_panel_items[target_index];
     }
@@ -237,9 +251,9 @@ static void quick_layout_find_drop_target(quick_panel_layout_t *layout,
     uint8_t best_index = 0;
     int32_t best_distance = INT32_MAX;
 
-    for (uint32_t slot = 0; slot < QUICK_PANEL_BUTTON_COUNT; ++slot) {
-        const quick_drag_target_kind_t kind = QUICK_DRAG_TARGET_ITEM;
-        const uint8_t index = (uint8_t)slot;
+    for (uint32_t slot = 0; slot < QUICK_PANEL_CONTROL_COUNT; ++slot) {
+        const quick_drag_target_kind_t kind = slot == 0U ? QUICK_DRAG_TARGET_LEVELS : QUICK_DRAG_TARGET_ITEM;
+        const uint8_t index = slot == 0U ? 0U : (uint8_t)(slot - 1U);
         quick_tile_rect_t *rect = quick_layout_rect_for_target(layout, kind, index);
         if (!rect) {
             continue;
@@ -281,6 +295,43 @@ static bool quick_layout_update_drag_sort(void)
     // 本次按压事件设置的新坐标尚未经过布局刷新。
     const int32_t center_x = lv_obj_get_style_x(s_ui.quick_drag_obj, LV_PART_MAIN) + lv_obj_get_width(s_ui.quick_drag_obj) / 2;
     const int32_t center_y = lv_obj_get_style_y(s_ui.quick_drag_obj, LV_PART_MAIN) + lv_obj_get_height(s_ui.quick_drag_obj) / 2;
+    if (s_ui.quick_drag_target_kind == QUICK_DRAG_TARGET_LEVELS) {
+        const quick_tile_rect_t current = layout->levels;
+        const int32_t row_pitch = current.h - current.w;
+        const int32_t cols = s_ui.width < s_ui.height ? 2 : QUICK_PANEL_GRID_COLS;
+        const int32_t rows = QUICK_PANEL_GRID_SLOT_COUNT / cols;
+        const int32_t grid_left = (s_ui.width - ((cols - 1) * row_pitch + current.w)) / 2;
+        const int32_t grid_top = (s_ui.height - ((rows - 1) * row_pitch + current.w)) / 2;
+        quick_tile_rect_t target = current;
+        int32_t best_distance = quick_rect_center_distance_sq(&target, center_x, center_y);
+
+        for (int32_t row = 0; row < rows; row += 2) {
+            for (int32_t col = 0; col < cols; ++col) {
+                quick_tile_rect_t candidate = current;
+                candidate.x = grid_left + col * row_pitch;
+                candidate.y = grid_top + row * row_pitch;
+                const int32_t distance = quick_rect_center_distance_sq(&candidate, center_x, center_y);
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    target = candidate;
+                }
+            }
+        }
+        if (target.x == current.x && target.y == current.y) {
+            return false;
+        }
+
+        for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+            quick_tile_rect_t *item = &layout->items[index];
+            if (quick_rect_contains_point(&target, item->x, item->y)) {
+                item->x = current.x;
+                item->y += current.y - target.y;
+                quick_obj_animate_to_rect(s_ui.quick_panel_items[index], item);
+            }
+        }
+        layout->levels = target;
+        return true;
+    }
     quick_drag_target_kind_t target_kind = QUICK_DRAG_TARGET_NONE;
     uint8_t target_index = 0;
     quick_layout_find_drop_target(layout, center_x, center_y, &target_kind, &target_index);
@@ -1077,7 +1128,7 @@ static void quick_edit_set_pressed(bool pressed)
     };
     quick_tile_apply_press_inset(s_ui.quick_edit_button, &rect, pressed);
     const int32_t extent = quick_tile_pressed_extent(button_size, pressed);
-    const int32_t icon_extent = settings_uses_s3_layout() ? extent : extent - 8;
+    const int32_t icon_extent = extent - 8;
     quick_symbol_icon_recenter(s_ui.quick_edit_icon,
                                icon_extent,
                                icon_extent,
@@ -1281,11 +1332,11 @@ void quick_panel_item_event_cb(lv_event_t *event)
             return;
         }
         if (item->kind == QUICK_ITEM_BLUETOOTH) {
-            perform_ui_action(ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH, false);
+            quick_connectivity_toggle(index);
             return;
         }
         if (item->kind == QUICK_ITEM_HOTSPOT) {
-            perform_ui_action(ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING, false);
+            quick_connectivity_toggle(index);
             return;
         }
         const settings_detail_id_t detail_id = quick_panel_item_detail_id(item);
@@ -1503,6 +1554,108 @@ static bool quick_item_active_from_snapshot(const quick_panel_item_t *item,
     }
 }
 
+static void quick_connectivity_timer_cancel(void)
+{
+    if (s_ui.quick_connectivity_timer) {
+        lv_timer_delete(s_ui.quick_connectivity_timer);
+        s_ui.quick_connectivity_timer = NULL;
+    }
+}
+
+static void quick_connectivity_timer_start(uint32_t delay_ms)
+{
+    quick_connectivity_timer_cancel();
+    s_ui.quick_connectivity_timer = lv_timer_create(quick_connectivity_timer_cb, delay_ms, NULL);
+    if (s_ui.quick_connectivity_timer) {
+        lv_timer_set_repeat_count(s_ui.quick_connectivity_timer, 1);
+    } else {
+        s_ui.quick_connectivity_pending_flags = 0U;
+        s_ui.quick_connectivity_inflight_flags = 0U;
+        s_ui.quick_connectivity_inflight_targets = 0U;
+        update_quick_item_colors(&s_ui.last_snapshot);
+    }
+}
+
+static void quick_connectivity_toggle(uint32_t index)
+{
+    if (index >= QUICK_PANEL_BUTTON_COUNT || !quick_item_is_toggle(&QUICK_PANEL_ITEMS[index])) {
+        return;
+    }
+
+    const uint8_t mask = (uint8_t)(1U << index);
+    const bool desired = !ui_flag_get(s_ui.quick_panel_item_active_flags, index);
+    ui_flag_set(&s_ui.quick_panel_item_active_flags, index, desired);
+    s_ui.quick_connectivity_pending_flags |= mask;
+    quick_panel_item_apply_active(index, desired);
+    quick_connectivity_timer_start(QUICK_CONNECTIVITY_DEBOUNCE_MS);
+}
+
+static void quick_connectivity_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    s_ui.quick_connectivity_timer = NULL;
+
+    const uint32_t now = lv_tick_get();
+    if (s_ui.quick_connectivity_inflight_flags != 0U) {
+        if ((uint32_t)(now - s_ui.quick_connectivity_inflight_since_ms) >= QUICK_CONNECTIVITY_TIMEOUT_MS) {
+            const uint8_t inflight = s_ui.quick_connectivity_inflight_flags;
+            s_ui.quick_connectivity_inflight_flags = 0U;
+            s_ui.quick_connectivity_pending_flags &= (uint8_t)~inflight;
+            s_ui.quick_connectivity_inflight_targets &= (uint8_t)~inflight;
+            update_quick_item_colors(&s_ui.last_snapshot);
+        } else {
+            quick_connectivity_timer_start(QUICK_CONNECTIVITY_RETRY_MS);
+            return;
+        }
+    }
+
+    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+        const uint8_t mask = (uint8_t)(1U << index);
+        if ((s_ui.quick_connectivity_pending_flags & mask) == 0U) {
+            continue;
+        }
+
+        const quick_panel_item_t *item = &QUICK_PANEL_ITEMS[index];
+        const bool desired = ui_flag_get(s_ui.quick_panel_item_active_flags, index);
+        const bool actual = quick_item_active_from_snapshot(item, &s_ui.last_snapshot);
+        if (actual == desired) {
+            s_ui.quick_connectivity_pending_flags &= (uint8_t)~mask;
+            continue;
+        }
+        if (s_ui.pending_event.action != ESP_BMS_LVGL_ACTION_NONE) {
+            quick_connectivity_timer_start(QUICK_CONNECTIVITY_RETRY_MS);
+            return;
+        }
+
+        const esp_bms_lvgl_action_t action = item->kind == QUICK_ITEM_BLUETOOTH
+                                                  ? ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH
+                                                  : ESP_BMS_LVGL_ACTION_ENABLE_WIFI_REPROVISIONING;
+        s_ui.quick_connectivity_pending_flags &= (uint8_t)~mask;
+        s_ui.quick_connectivity_inflight_flags = mask;
+        ui_flag_set(&s_ui.quick_connectivity_inflight_targets, index, desired);
+        s_ui.quick_connectivity_inflight_since_ms = now;
+        queue_action(action);
+        quick_connectivity_timer_start(QUICK_CONNECTIVITY_RETRY_MS);
+        return;
+    }
+
+    update_quick_item_colors(&s_ui.last_snapshot);
+    if (s_ui.quick_connectivity_pending_flags != 0U) {
+        quick_connectivity_timer_start(1U);
+    }
+}
+
+void quick_connectivity_restart_after_rebuild(void)
+{
+    if (s_ui.quick_connectivity_pending_flags != 0U ||
+        s_ui.quick_connectivity_inflight_flags != 0U) {
+        const uint32_t delay = s_ui.quick_connectivity_inflight_flags != 0U
+                                   ? QUICK_CONNECTIVITY_RETRY_MS
+                                   : QUICK_CONNECTIVITY_DEBOUNCE_MS;
+        quick_connectivity_timer_start(delay);
+    }
+}
+
 static void quick_phone_volume_show(uint8_t percent)
 {
     if (s_ui.quick_phone_volume_percent == percent) {
@@ -1552,7 +1705,29 @@ void update_quick_item_colors(const esp_bms_dashboard_snapshot_t *snapshot)
 {
     quick_phone_volume_sync(snapshot);
     for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
-        quick_panel_item_apply_active(index, quick_item_active_from_snapshot(&QUICK_PANEL_ITEMS[index], snapshot));
+        const uint8_t mask = (uint8_t)(1U << index);
+        const bool actual = quick_item_active_from_snapshot(&QUICK_PANEL_ITEMS[index], snapshot);
+        const bool inflight = (s_ui.quick_connectivity_inflight_flags & mask) != 0U;
+        const bool pending = (s_ui.quick_connectivity_pending_flags & mask) != 0U;
+        if (inflight &&
+            actual == ui_flag_get(s_ui.quick_connectivity_inflight_targets, index)) {
+            s_ui.quick_connectivity_inflight_flags &= (uint8_t)~mask;
+            s_ui.quick_connectivity_inflight_targets &= (uint8_t)~mask;
+            if (actual == ui_flag_get(s_ui.quick_panel_item_active_flags, index)) {
+                s_ui.quick_connectivity_pending_flags &= (uint8_t)~mask;
+            }
+        }
+
+        if (pending || (s_ui.quick_connectivity_inflight_flags & mask) != 0U) {
+            quick_panel_item_apply_active(index, ui_flag_get(s_ui.quick_panel_item_active_flags, index));
+        } else {
+            quick_panel_item_apply_active(index, actual);
+        }
+    }
+
+    if (s_ui.quick_connectivity_inflight_flags == 0U &&
+        s_ui.quick_connectivity_pending_flags != 0U && !s_ui.quick_connectivity_timer) {
+        quick_connectivity_timer_start(1U);
     }
 }
 
@@ -1798,6 +1973,22 @@ void quick_level_event_cb(lv_event_t *event)
     const lv_event_code_t code = lv_event_get_code(event);
     lv_obj_t *tile = lv_event_get_target(event);
     if (!UI_FLAG(QUICK_PANEL_INTERACTIVE)) {
+        return;
+    }
+
+    if (UI_FLAG(QUICK_EDIT_MODE)) {
+        lv_obj_t *group = s_ui.quick_level_group;
+        if (code == LV_EVENT_PRESSED) {
+            quick_tile_set_scale(group, QUICK_TILE_SCALE_PRESSED);
+        } else if (code == LV_EVENT_PRESSING) {
+            quick_drag_update();
+        } else if (code == LV_EVENT_LONG_PRESSED) {
+            quick_tile_set_scale(group, QUICK_TILE_SCALE_LONG);
+            quick_drag_begin(group, QUICK_DRAG_TARGET_LEVELS, 0);
+        } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+            quick_tile_set_scale(group, QUICK_TILE_SCALE_NORMAL);
+            (void)quick_drag_end();
+        }
         return;
     }
 

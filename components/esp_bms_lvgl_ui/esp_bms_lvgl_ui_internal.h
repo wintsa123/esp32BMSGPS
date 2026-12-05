@@ -203,6 +203,7 @@ typedef enum {
 
 typedef enum {
     QUICK_DRAG_TARGET_NONE = 0,
+    QUICK_DRAG_TARGET_LEVELS,
     QUICK_DRAG_TARGET_ITEM,
 } quick_drag_target_kind_t;
 
@@ -478,6 +479,7 @@ typedef struct {
     lv_obj_t *quick_toast_rotate_countdown;
     lv_timer_t *quick_toast_timer;
     lv_timer_t *quick_level_save_timer;
+    lv_timer_t *quick_connectivity_timer;
     lv_obj_t *quick_edit_button;
     lv_obj_t *quick_edit_icon;
     lv_obj_t *quick_panel_item_icons[QUICK_PANEL_BUTTON_COUNT];
@@ -489,6 +491,10 @@ typedef struct {
     lv_obj_t *screen_unlock_hint;
     lv_timer_t *screen_unlock_timer;
     uint8_t quick_panel_item_active_flags;
+    uint8_t quick_connectivity_pending_flags;
+    uint8_t quick_connectivity_inflight_flags;
+    uint8_t quick_connectivity_inflight_targets;
+    uint32_t quick_connectivity_inflight_since_ms;
     quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT];
 
     lv_obj_t *gps_state;
@@ -883,6 +889,7 @@ void quick_symbol_icon_recenter(lv_obj_t *icon, int32_t content_w, int32_t conte
 lv_obj_t *quick_symbol_icon(lv_obj_t *parent, int32_t content_w, int32_t content_h, const char *symbol, const lv_font_t *font);
 lv_obj_t *quick_panel_tile(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t index, const quick_panel_item_t *item);
 void update_quick_item_colors(const esp_bms_dashboard_snapshot_t *snapshot);
+void quick_connectivity_restart_after_rebuild(void);
 void quick_level_overlay_hide(void);
 void quick_level_event_cb(lv_event_t *event);
 void quick_level_group_create(lv_obj_t *parent, const quick_tile_rect_t *rect);

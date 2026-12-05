@@ -834,6 +834,31 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     lv_obj_update_layout(s_ui.root);
     const bool brightness_drag = simulator_quick_level_drag(indev, s_ui.quick_brightness_track,
                                                             ESP_BMS_LVGL_ACTION_SET_BRIGHTNESS);
+    const esp_bms_dashboard_snapshot_t saved_snapshot = s_ui.last_snapshot;
+    esp_bms_dashboard_snapshot_t connectivity_snapshot = saved_snapshot;
+    esp_bms_dashboard_snapshot_flag_set(&connectivity_snapshot,
+                                        ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_ADVERTISING,
+                                        true);
+    esp_bms_dashboard_snapshot_flag_set(&connectivity_snapshot,
+                                        ESP_BMS_DASHBOARD_FLAG_SETUP_AP_ENABLED,
+                                        true);
+    connectivity_snapshot.wifi = ESP_BMS_WIFI_SETUP_AP;
+    apply_dashboard_snapshot(&connectivity_snapshot);
+    uint32_t bluetooth_item_index = QUICK_PANEL_BUTTON_COUNT;
+    uint32_t hotspot_item_index = QUICK_PANEL_BUTTON_COUNT;
+    for (uint32_t index = 0; index < QUICK_PANEL_BUTTON_COUNT; ++index) {
+        if (QUICK_PANEL_ITEMS[index].kind == QUICK_ITEM_BLUETOOTH) {
+            bluetooth_item_index = index;
+        } else if (QUICK_PANEL_ITEMS[index].kind == QUICK_ITEM_HOTSPOT) {
+            hotspot_item_index = index;
+        }
+    }
+    const bool connectivity_snapshot_applied =
+        (bluetooth_item_index == QUICK_PANEL_BUTTON_COUNT ||
+         ui_flag_get(s_ui.quick_panel_item_active_flags, bluetooth_item_index)) &&
+        (hotspot_item_index == QUICK_PANEL_BUTTON_COUNT ||
+         ui_flag_get(s_ui.quick_panel_item_active_flags, hotspot_item_index));
+    apply_dashboard_snapshot(&saved_snapshot);
     esp_bms_dashboard_snapshot_t snapshot = s_ui.last_snapshot;
     esp_bms_dashboard_snapshot_flag_set(&snapshot, ESP_BMS_DASHBOARD_FLAG_BLUETOOTH_CONNECTED, false);
     snapshot.ble_media_hid_connected = false;
@@ -859,10 +884,12 @@ static bool simulator_settings_return_and_quick_levels_smoke(void)
     s_ui.pending_event = saved_event;
     lv_indev_delete(indev);
     if (!settings_short_retracted || !settings_root_home || !settings_scroll_stayed || !settings_detail_home ||
+        !connectivity_snapshot_applied ||
         !brightness_drag || !volume_muted || !volume_drag || !pair_drag) {
-        ESP_LOGW(TAG, "touch smoke: short=%u root=%u scroll=%u detail=%u brightness=%u muted=%u volume=%u pair=%u",
+        ESP_LOGW(TAG, "touch smoke: short=%u root=%u scroll=%u detail=%u connectivity=%u brightness=%u muted=%u volume=%u pair=%u",
                  (unsigned)settings_short_retracted, (unsigned)settings_root_home, (unsigned)settings_scroll_stayed,
-                 (unsigned)settings_detail_home, (unsigned)brightness_drag, (unsigned)volume_muted,
+                 (unsigned)settings_detail_home, (unsigned)connectivity_snapshot_applied,
+                 (unsigned)brightness_drag, (unsigned)volume_muted,
                  (unsigned)volume_drag, (unsigned)pair_drag);
         return false;
     }

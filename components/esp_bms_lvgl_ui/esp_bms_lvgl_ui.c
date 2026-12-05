@@ -1302,6 +1302,7 @@ void apply_dashboard_snapshot(const esp_bms_dashboard_snapshot_t *snapshot)
     memcpy(&s_ui.last_snapshot, snapshot, sizeof(s_ui.last_snapshot));
     UI_SET_FLAG(LAST_SNAPSHOT_VALID, true);
 
+    update_quick_item_colors(snapshot);
     settings_theme_name_update(&snapshot->instrument_theme);
     set_header(snapshot);
     speed_page_sync(snapshot);
@@ -1415,6 +1416,10 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     const bool rotate_toast_active = UI_FLAG(QUICK_ROTATE_TOAST_ACTIVE);
     const uint8_t phone_volume = s_ui.quick_phone_volume_percent;
     const bool phone_volume_enabled = s_ui.quick_phone_volume_enabled;
+    const uint8_t connectivity_pending = s_ui.quick_connectivity_pending_flags;
+    const uint8_t connectivity_inflight = s_ui.quick_connectivity_inflight_flags;
+    const uint8_t connectivity_targets = s_ui.quick_connectivity_inflight_targets;
+    const uint32_t connectivity_inflight_since_ms = s_ui.quick_connectivity_inflight_since_ms;
     const quick_panel_layout_t quick_layouts[QUICK_LAYOUT_COUNT] = {
         s_ui.quick_layouts[QUICK_LAYOUT_PORTRAIT],
         s_ui.quick_layouts[QUICK_LAYOUT_LANDSCAPE],
@@ -1428,6 +1433,10 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
         lv_obj_stop_scroll_anim(s_ui.pages);
     }
     quick_toast_cancel();
+    if (s_ui.quick_connectivity_timer) {
+        lv_timer_delete(s_ui.quick_connectivity_timer);
+        s_ui.quick_connectivity_timer = NULL;
+    }
     settings_calibration_start_timer_cancel();
     if (s_ui.quick_level_save_timer) {
         lv_timer_delete(s_ui.quick_level_save_timer);
@@ -1454,6 +1463,10 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
     s_ui.pending_event = pending_event;
     s_ui.quick_phone_volume_percent = phone_volume;
     s_ui.quick_phone_volume_enabled = phone_volume_enabled;
+    s_ui.quick_connectivity_pending_flags = connectivity_pending;
+    s_ui.quick_connectivity_inflight_flags = connectivity_inflight;
+    s_ui.quick_connectivity_inflight_targets = connectivity_targets;
+    s_ui.quick_connectivity_inflight_since_ms = connectivity_inflight_since_ms;
     memcpy(s_ui.quick_layouts, quick_layouts, sizeof(s_ui.quick_layouts));
     if (snapshot) {
         memcpy(&s_ui.last_snapshot, snapshot, sizeof(s_ui.last_snapshot));
@@ -1476,6 +1489,10 @@ esp_err_t ui_rebuild_screen(const esp_bms_dashboard_snapshot_t *snapshot,
         quick_rotate_toast_show();
     }
     screen_lock_reapply();
+    if (snapshot) {
+        update_quick_item_colors(snapshot);
+    }
+    quick_connectivity_restart_after_rebuild();
     return ESP_OK;
 }
 
