@@ -1,6 +1,6 @@
 # Android 自动分发
 
-PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。`main` 上递增 Android `versionCode` 后会自动签名并发布对应 APK。也可用 `android-vX.Y.Z` 标签手动发布，标签须指向已进入 `main` 的提交。APK 固定使用 Dashboard 仓库 `updates` 当时已正式发布的网页快照。网页生产工作流会定时同步 APK 和网页更新清单。
+PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。`main` 上递增 Android `versionCode` 后会自动创建 `android-vX.Y.Z` 标签，并通过标签工作流签名发布 APK。也可用标签手动发布，标签须指向已进入 `main` 的提交。APK 固定使用 Dashboard 仓库 `updates` 当时已正式发布的网页快照。网页生产工作流会定时同步 APK 和网页更新清单。
 
 ## 从 0.4.12 迁移
 
@@ -10,7 +10,7 @@ PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。`main`
 
 ## 发布新版本
 
-更新 `app/build.gradle.kts` 中的 `versionName` 和递增的 `versionCode`。合并到 `main` 后工作流会自动发布 APK。若使用标签手动发布，标签版本必须与 Gradle 中的 `versionName` 一致。
+更新 `app/build.gradle.kts` 中的 `versionName` 和递增的 `versionCode`。合并到 `main` 后工作流会自动发布 APK。若手动发布，标签版本必须与 Gradle 中的 `versionName` 一致。
 
 ```sh
 git tag android-vX.Y.Z <main-commit>
