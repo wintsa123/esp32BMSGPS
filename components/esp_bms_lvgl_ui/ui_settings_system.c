@@ -805,6 +805,7 @@ void settings_show_detail(settings_detail_id_t detail_id)
     s_ui.setup_ap_qr = NULL;
     s_ui.setup_ap_qr_ready = false;
     s_ui.setup_ap_qr_encode_attempted = false;
+    s_ui.setup_ap_qr_encoded_payload[0] = '\0';
     s_ui.settings_bms_ble_status = NULL;
     s_ui.settings_bms_ble_popup_open = false;
     s_ui.settings_bms_view = (uint8_t)SETTINGS_BMS_VIEW_ROOT;

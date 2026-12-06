@@ -156,8 +156,8 @@ static const char *TAG = "bms_idf_runtime";
 #define BLE_API_WORKER_STACK 8192U
 #define BLE_API_STACK_WARNING_FREE_BYTES 1024U
 #define BLE_API_WORKER_PRIORITY 4U
-#define BLE_API_NOTIFY_RETRY_COUNT 3U
-#define BLE_API_NOTIFY_RETRY_MS 5U
+#define BLE_API_NOTIFY_RETRY_COUNT 8U
+#define BLE_API_NOTIFY_RETRY_MS 20U
 
 static bool runtime_cast_rotation_valid(uint8_t rotation)
 {

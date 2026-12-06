@@ -1829,6 +1829,7 @@ void create_screen(lv_display_t *display)
     s_ui.setup_ap_qr = NULL;
     s_ui.setup_ap_qr_ready = false;
     s_ui.setup_ap_qr_encode_attempted = false;
+    s_ui.setup_ap_qr_encoded_payload[0] = '\0';
     quick_panel_layout_t *quick_layout = quick_layout_ensure_current();
 
     s_ui.quick_panel = lv_obj_create(screen);

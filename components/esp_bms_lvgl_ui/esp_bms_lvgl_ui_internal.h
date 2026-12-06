@@ -454,6 +454,7 @@ typedef struct {
     bool settings_nav_layout_updating;
     bool setup_ap_qr_ready;
     bool setup_ap_qr_encode_attempted;
+    char setup_ap_qr_encoded_payload[96];
     lv_obj_t *settings_button;
     lv_obj_t *quick_pull_zone;
     lv_obj_t *quick_panel;

@@ -429,7 +429,7 @@ void show_dashboard_view(void)
 
 enum {
     SETTINGS_RETURN_HOME_BOTTOM_EDGE_PX = 24,
-    SETTINGS_RETURN_SAMPLE_MS = 16,
+    SETTINGS_RETURN_SAMPLE_MS = 10,
     SETTINGS_RETURN_RETRACT_MS = 140,
     SETTINGS_RETURN_FINISH_MS = 160,
     SETTINGS_RETURN_READY_LIFT = RETURN_HOME_SWIPE_MIN_DY * 3 / 4,
@@ -437,16 +437,21 @@ enum {
     SETTINGS_RETURN_EXIT_LIFT = 112,
     SETTINGS_RETURN_MIN_DIAMETER = 22,
     SETTINGS_RETURN_MAX_DIAMETER = 38,
+    SETTINGS_RETURN_NORMAL_SCROLL_LIMIT = 10,
 };
 
 static struct {
     lv_obj_t *indicator;
     lv_timer_t *sample_timer;
     lv_indev_t *pressed_indev;
+    lv_indev_t *scroll_guard_indev;
     lv_indev_t *committed_indev;
     lv_point_t start;
     int32_t center_x;
     int32_t lift;
+    bool carousel_was_scrollable;
+    bool detail_was_scrollable;
+    bool page_scroll_suppressed;
 } s_settings_return_swipe;
 
 static bool settings_return_swipe_available(void)
@@ -457,8 +462,49 @@ static bool settings_return_swipe_available(void)
              s_ui.settings_system_view == (uint8_t)SETTINGS_SYSTEM_VIEW_TOUCH_CALIBRATION);
 }
 
+static void settings_return_swipe_restore_page_scroll(void)
+{
+    if (!s_settings_return_swipe.page_scroll_suppressed) {
+        return;
+    }
+    if (s_ui.settings_carousel && s_settings_return_swipe.carousel_was_scrollable) {
+        lv_obj_add_flag(s_ui.settings_carousel, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    if (s_ui.settings_detail && s_settings_return_swipe.detail_was_scrollable) {
+        lv_obj_add_flag(s_ui.settings_detail, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    if (s_settings_return_swipe.scroll_guard_indev) {
+        lv_indev_set_scroll_limit(s_settings_return_swipe.scroll_guard_indev,
+                                  SETTINGS_RETURN_NORMAL_SCROLL_LIMIT);
+        s_settings_return_swipe.scroll_guard_indev = NULL;
+    }
+    s_settings_return_swipe.carousel_was_scrollable = false;
+    s_settings_return_swipe.detail_was_scrollable = false;
+    s_settings_return_swipe.page_scroll_suppressed = false;
+}
+
+static void settings_return_swipe_pause_page_scroll(void)
+{
+    if (s_ui.settings_carousel) {
+        s_settings_return_swipe.carousel_was_scrollable =
+            lv_obj_has_flag(s_ui.settings_carousel, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_stop_scroll_anim(s_ui.settings_carousel);
+        lv_obj_clear_flag(s_ui.settings_carousel, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    if (s_ui.settings_detail) {
+        s_settings_return_swipe.detail_was_scrollable =
+            lv_obj_has_flag(s_ui.settings_detail, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_stop_scroll_anim(s_ui.settings_detail);
+        lv_obj_clear_flag(s_ui.settings_detail, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    s_settings_return_swipe.scroll_guard_indev = s_settings_return_swipe.pressed_indev;
+    lv_indev_set_scroll_limit(s_settings_return_swipe.scroll_guard_indev, UINT8_MAX);
+    s_settings_return_swipe.page_scroll_suppressed = true;
+}
+
 static void settings_return_swipe_stop_tracking(void)
 {
+    settings_return_swipe_restore_page_scroll();
     s_settings_return_swipe.pressed_indev = NULL;
     if (s_settings_return_swipe.sample_timer) {
         lv_timer_delete(s_settings_return_swipe.sample_timer);
@@ -614,6 +660,7 @@ static void settings_return_swipe_event_cb(lv_event_t *event)
             lv_obj_add_event_cb(indicator, settings_return_swipe_indicator_deleted_cb, LV_EVENT_DELETE, NULL);
             s_settings_return_swipe.indicator = indicator;
         }
+        settings_return_swipe_pause_page_scroll();
         lv_obj_move_foreground(s_settings_return_swipe.indicator);
         /* LVGL 将 PRESSING 发给控件，输入设备层通过定时器读取拖动坐标。 */
         s_settings_return_swipe.sample_timer = lv_timer_create(settings_return_swipe_sample_cb,

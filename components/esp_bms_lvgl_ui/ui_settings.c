@@ -73,66 +73,19 @@ static void settings_navigation_offset_anim_cb(void *obj, int32_t value)
     settings_navigation_apply_offset(value);
 }
 
-static void settings_navigation_offset_anim_completed_cb(lv_anim_t *anim)
-{
-    (void)anim;
-    s_ui.settings_nav_layout_updating = false;
-}
-
 void settings_navigation_set_hidden(bool hidden, bool animated)
 {
+    (void)hidden;
+    (void)animated;
     if (!s_ui.settings_detail_header) {
-        return;
-    }
-
-    const bool tertiary_view =
-        (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_BMS &&
-         s_ui.settings_bms_view != (uint8_t)SETTINGS_BMS_VIEW_ROOT) ||
-        (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_DASHBOARD &&
-         s_ui.settings_dashboard_view != (uint8_t)SETTINGS_DASHBOARD_VIEW_ROOT) ||
-        (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_CONTROLLER &&
-         s_ui.settings_controller_view != (uint8_t)SETTINGS_CONTROLLER_VIEW_ROOT) ||
-        (s_ui.settings_detail_id == (uint8_t)SETTINGS_DETAIL_SYSTEM &&
-         s_ui.settings_system_view != (uint8_t)SETTINGS_SYSTEM_VIEW_ROOT);
-    if (hidden && tertiary_view) {
-        return;
-    }
-
-    const int32_t target = hidden ? SETTINGS_DETAIL_HEADER_H : 0;
-    if (animated && s_ui.settings_nav_hidden == hidden) {
         return;
     }
     lv_anim_delete(s_ui.settings_detail_header, settings_navigation_offset_anim_cb);
     s_ui.settings_nav_layout_updating = false;
-
-    if (!animated) {
-        s_ui.settings_nav_hidden = hidden;
-        if (!settings_view_is_visible()) {
-            return;
-        }
-        settings_navigation_apply_offset(target);
-        return;
+    s_ui.settings_nav_hidden = false;
+    if (settings_view_is_visible()) {
+        settings_navigation_apply_offset(0);
     }
-
-    const int32_t current = clamp_i32(-lv_obj_get_y(s_ui.settings_detail_header),
-                                      0,
-                                      SETTINGS_DETAIL_HEADER_H);
-    s_ui.settings_nav_hidden = hidden;
-    if (current == target) {
-        settings_navigation_apply_offset(target);
-        return;
-    }
-
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, s_ui.settings_detail_header);
-    lv_anim_set_values(&anim, current, target);
-    lv_anim_set_duration(&anim, SETTINGS_NAV_ANIM_MS);
-    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
-    lv_anim_set_exec_cb(&anim, settings_navigation_offset_anim_cb);
-    lv_anim_set_completed_cb(&anim, settings_navigation_offset_anim_completed_cb);
-    s_ui.settings_nav_layout_updating = true;
-    lv_anim_start(&anim);
 }
 
 void settings_navigation_scroll_event_cb(lv_event_t *event)

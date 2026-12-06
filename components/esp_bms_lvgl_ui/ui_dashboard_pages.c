@@ -184,16 +184,24 @@ void set_setup_ap(const esp_bms_dashboard_snapshot_t *snapshot)
 
 #if LV_USE_QRCODE
     if (s_ui.setup_ap_qr && s_ui.setup_ap_qr_panel) {
-        if (!s_ui.setup_ap_qr_encode_attempted && snapshot->setup_ap_qr_payload[0] != '\0') {
+        const char *payload = snapshot->setup_ap_qr_payload;
+        if (payload[0] == '\0') {
+            s_ui.setup_ap_qr_ready = false;
+            s_ui.setup_ap_qr_encode_attempted = false;
+            s_ui.setup_ap_qr_encoded_payload[0] = '\0';
+        } else if (!s_ui.setup_ap_qr_encode_attempted ||
+                   strcmp(s_ui.setup_ap_qr_encoded_payload, payload) != 0) {
             s_ui.setup_ap_qr_encode_attempted = true;
             s_ui.setup_ap_qr_ready =
-                lv_qrcode_update(s_ui.setup_ap_qr,
-                                 snapshot->setup_ap_qr_payload,
-                                 strlen(snapshot->setup_ap_qr_payload)) == LV_RESULT_OK;
+                lv_qrcode_update(s_ui.setup_ap_qr, payload, strlen(payload)) == LV_RESULT_OK;
+            snprintf(s_ui.setup_ap_qr_encoded_payload,
+                     sizeof(s_ui.setup_ap_qr_encoded_payload),
+                     "%s",
+                     payload);
             if (s_ui.setup_ap_qr_ready) {
-                ESP_LOGI(TAG, "[setup-qr] encoded fixed payload once");
+                ESP_LOGI(TAG, "[setup-qr] payload updated");
             } else {
-                ESP_LOGW(TAG, "[setup-qr] encode failed; keep panel hidden");
+                ESP_LOGW(TAG, "[setup-qr] update failed; keep panel hidden");
             }
         }
         set_obj_hidden(s_ui.setup_ap_qr_panel,

@@ -754,6 +754,14 @@ static bool simulator_quick_levels_reorder(lv_indev_t *indev)
 static bool simulator_settings_return_feedback(lv_indev_t *indev, int32_t x, int32_t bottom,
                                                int32_t end_y, bool returns_home)
 {
+    lv_obj_t *scroll_target = s_ui.settings_detail &&
+                                      !lv_obj_has_flag(s_ui.settings_detail, LV_OBJ_FLAG_HIDDEN)
+                                  ? s_ui.settings_detail
+                                  : s_ui.settings_carousel;
+    const int32_t scroll_start = scroll_target ? lv_obj_get_scroll_y(scroll_target) : 0;
+    const int32_t nav_start_y = s_ui.settings_detail_header
+                                    ? lv_obj_get_y(s_ui.settings_detail_header)
+                                    : 0;
     simulator_pointer_event(indev, x, bottom, LV_INDEV_STATE_PRESSED);
     simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_PRESSED);
     // 输入设备在后续定时器采样中更新圆形反馈。
@@ -772,6 +780,10 @@ static bool simulator_settings_return_feedback(lv_indev_t *indev, int32_t x, int
                           lv_obj_get_width(indicator) > 0 &&
                           lv_obj_get_width(indicator) == lv_obj_get_height(indicator) &&
                           start_y < s_ui.height && settings_view_is_visible();
+    const bool scroll_stayed = !scroll_target || lv_obj_get_scroll_y(scroll_target) == scroll_start;
+    const bool nav_stayed = !s_ui.settings_detail_header ||
+                            (lv_obj_get_y(s_ui.settings_detail_header) == nav_start_y &&
+                             !s_ui.settings_nav_hidden);
 
     simulator_pointer_event(indev, x, end_y, LV_INDEV_STATE_RELEASED);
     const bool settling = indicator && lv_anim_get(indicator, NULL) && settings_view_is_visible();
@@ -788,12 +800,13 @@ static bool simulator_settings_return_feedback(lv_indev_t *indev, int32_t x, int
                           lv_obj_has_flag(indicator, LV_OBJ_FLAG_HIDDEN);
     const bool destination = returns_home ? !settings_view_is_visible() && s_ui.page == ESP_BMS_LVGL_PAGE_BATTERY :
                                            settings_view_is_visible();
-    if (!appeared || !settling || !moved || !finished || !destination) {
-        ESP_LOGW(TAG, "settings return: home=%u visible=%u anim=%u moved=%u finished=%u destination=%u",
+    if (!appeared || !settling || !moved || !finished || !destination || !scroll_stayed || !nav_stayed) {
+        ESP_LOGW(TAG, "settings return: home=%u visible=%u anim=%u moved=%u finished=%u destination=%u scroll=%u nav=%u",
                  (unsigned)returns_home, (unsigned)appeared, (unsigned)settling, (unsigned)moved,
-                 (unsigned)finished, (unsigned)destination);
+                 (unsigned)finished, (unsigned)destination, (unsigned)scroll_stayed,
+                 (unsigned)nav_stayed);
     }
-    return appeared && settling && moved && finished && destination;
+    return appeared && settling && moved && finished && destination && scroll_stayed && nav_stayed;
 }
 
 static bool simulator_settings_return_and_quick_levels_smoke(void)
