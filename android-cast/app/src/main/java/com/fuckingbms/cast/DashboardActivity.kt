@@ -454,6 +454,7 @@ class DashboardActivity : Activity() {
                 .setNegativeButton(R.string.app_update_background) { _, _ -> appUpdateProgressHidden = true }
                 .setOnCancelListener { appUpdateProgressHidden = true }
                 .create().apply {
+                    window?.setWindowAnimations(R.style.AppUpdateDialogAnimation)
                     setOnDismissListener {
                         if (appUpdateDialog === this) {
                             appUpdateDialog = null

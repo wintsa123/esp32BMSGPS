@@ -23,6 +23,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      release_tag: ${{ steps.release-version.outputs.tag }}
+      version_code: ${{ steps.release-version.outputs.version_code }}
+      current_version_code: ${{ steps.release-version.outputs.current_version_code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +70,27 @@ jobs:
           fi
           gradle --no-daemon -p android-cast :app:testDebugUnitTest :app:assembleRelease \
             -PdashboardDist="$GITHUB_WORKSPACE/dashboard-dist"
+      - name: Read APK release version
+        id: release-version
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          metadata = json.loads(Path('android-cast/app/build/outputs/apk/release/output-metadata.json').read_text())
+          assert metadata['applicationId'] == 'com.fuckingbms.cast.v2'
+          entry, = metadata['elements']
+          version_name = entry['versionName']
+          version_code = int(entry['versionCode'])
+          assert re.fullmatch(r'(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})', version_name)
+          baseline = json.loads(Path('android-release-baseline.json').read_text())
+          current_version_code = int(baseline['versionCode'])
+          with open(Path(__import__('os').environ['GITHUB_OUTPUT']), 'a') as output:
+              print(f'tag=android-v{version_name}', file=output)
+              print(f'version_code={version_code}', file=output)
+              print(f'current_version_code={current_version_code}', file=output)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-unsigned
@@ -76,7 +101,11 @@ jobs:
             android-release-baseline.json
 
   distribute:
-    if: github.repository == 'wintsa123/esp32BMSGPS' && github.ref_type == 'tag'
+    if: >-
+      github.repository == 'wintsa123/esp32BMSGPS' &&
+      (github.ref_type == 'tag' ||
+       (github.ref == 'refs/heads/main' &&
+        fromJSON(needs.build.outputs.version_code) > fromJSON(needs.build.outputs.current_version_code)))
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -84,7 +113,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.build.outputs.release_tag }}
+      RELEASE_TAG_TRIGGER: ${{ github.ref_type == 'tag' }}
       EXPECTED_CERT: 3a50bbafda188f7ff10afcf132f532c558e2a4af7b38443dfb18d73c22bcd1e9
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -211,8 +241,14 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$RELEASE_STATE" == missing ]]; then
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
-              --latest=false --title "两轮智控 Android ${TAG#android-v}" --generate-notes
+            release_args=("$TAG" -R "$GITHUB_REPOSITORY" --draft --latest=false \
+              --title "两轮智控 Android ${TAG#android-v}" --generate-notes)
+            if [[ "$RELEASE_TAG_TRIGGER" == true ]]; then
+              release_args+=(--verify-tag)
+            else
+              release_args+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "${release_args[@]}"
           fi
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber release/two-wheel-control.apk release/apk-latest.json
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false

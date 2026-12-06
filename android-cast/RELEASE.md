@@ -1,6 +1,6 @@
 # Android 自动分发
 
-PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。正式分发由 `android-vX.Y.Z` 标签触发，标签须指向已进入 `main` 的提交。APK 固定使用 Dashboard 仓库 `updates` 当时已正式发布的网页快照。
+PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。`main` 上递增 Android `versionCode` 后会自动签名并发布对应 APK。也可用 `android-vX.Y.Z` 标签手动发布，标签须指向已进入 `main` 的提交。APK 固定使用 Dashboard 仓库 `updates` 当时已正式发布的网页快照。网页生产工作流会定时同步 APK 和网页更新清单。
 
 ## 从 0.4.12 迁移
 
@@ -10,11 +10,11 @@ PR 和 `main` 的 Android 变更会运行单元测试和 Release 构建。正式
 
 ## 发布新版本
 
-更新 `app/build.gradle.kts` 中的 `versionName` 和递增的 `versionCode`，合并后创建对应标签。
+更新 `app/build.gradle.kts` 中的 `versionName` 和递增的 `versionCode`。合并到 `main` 后工作流会自动发布 APK。若使用标签手动发布，标签版本必须与 Gradle 中的 `versionName` 一致。
 
 ```sh
-git tag android-v0.4.14 <main-commit>
-git push origin refs/tags/android-v0.4.14
+git tag android-vX.Y.Z <main-commit>
+git push origin refs/tags/android-vX.Y.Z
 ```
 
 工作流将签名 APK 与更新清单上传到 GitHub Release。Dashboard 仓库定时获取最新的正式 Android Release，分别将同一快照发布到 Cloudflare 和 GitHub Raw。首次启用 V2 时，先在 Dashboard 仓库发布一次网页，再打 Android 标签。分发失败时可在对应仓库重跑发布工作流。

@@ -195,34 +195,6 @@ internal object CompanionMusic {
         return (base.toDouble() + advance).coerceIn(0.0, duration.toDouble()).toLong()
     }
 
-    private fun readPublishedLyrics(chosen: Session, snapshot: List<Notice>, candidates: List<Session>): Lyrics.Published? {
-        val token = chosen.controller.sessionToken
-        val packageName = chosen.controller.packageName
-        val sources = buildList {
-            val metadata = chosen.metadata
-            if (metadata != null) {
-                for (key in lyricKeys) metadata.text(key)?.let { add(Lyrics.PublishedText(it.take(Lyrics.MAX_TEXT_LENGTH))) }
-            }
-            // 无令牌的独立 LRC 通知需要同播放器的媒体通知确认曲名，且独立通知必须同时或更晚发布。
-            val relatedMedia = snapshot.indexOfFirst {
-                it.packageName == packageName && it.token == token && it.title == chosen.title &&
-                    (it.artist.isBlank() || chosen.artist.isBlank() || it.artist == chosen.artist)
-            }
-            val uniqueTrack = candidates.count { it.controller.packageName == packageName && it.title == chosen.title } == 1
-            for ((index, notice) in snapshot.withIndex()) {
-                if (notice.lyrics.isEmpty() || notice.packageName != packageName || notice.title != chosen.title) continue
-                if (notice.artist.isNotBlank() && chosen.artist.isNotBlank() && notice.artist != chosen.artist) continue
-                if (notice.token == token || (notice.token == null && uniqueTrack && relatedMedia >= index)) addAll(notice.lyrics)
-            }
-        }
-        val track = PublishedTrack(chosen.title, chosen.artist, sources)
-        if (track != publishedTrack) {
-            publishedTrack = track
-            publishedLyrics = sources.firstNotNullOfOrNull { Lyrics.published(it, track.title, track.artist) }
-        }
-        return publishedLyrics
-    }
-
     fun control(action: String) {
         val current = controller ?: return
         val controls = current.transportControls
@@ -244,12 +216,6 @@ internal object CompanionMusic {
 
     private fun Bundle.text(key: String): String? = getCharSequence(key)?.toString()?.trim()?.takeIf(String::isNotBlank)
 
-    // Flyme 开放文档 239 定义 Ticker 歌词。只在媒体会话令牌和曲名同样匹配时使用。
-    internal fun flymeLyric(hasMediaSession: Boolean, flags: Int, tickerText: CharSequence?): String? =
-        if (hasMediaSession && flags and FLYME_LYRIC_FLAGS == FLYME_LYRIC_FLAGS) {
-            tickerText?.take(200)?.toString()?.trim()?.takeIf(String::isNotBlank)
-        } else null
-
     private fun readNotice(notification: StatusBarNotification): Notice? = runCatching {
         val extras = notification.notification.extras ?: return null
         @Suppress("DEPRECATION")
@@ -267,7 +233,6 @@ internal object CompanionMusic {
             if (notices[notification.key] == value) return
             notices.remove(notification.key)
             if (value != null) notices[notification.key] = value
-            existing
         }
         signalMediaChange()
     }

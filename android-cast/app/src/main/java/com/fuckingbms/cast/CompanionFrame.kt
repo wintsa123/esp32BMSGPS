@@ -2,9 +2,14 @@ package com.fuckingbms.cast
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
+import android.text.TextUtils
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.text.BreakIterator
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
