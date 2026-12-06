@@ -20,8 +20,10 @@ import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.GridLayout
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
@@ -36,15 +38,14 @@ internal class InstrumentMarketActivity : Activity() {
     private lateinit var theme: CompanionTheme
     private lateinit var api: InstrumentThemeApi
     private lateinit var storage: File
-    private lateinit var current: TextView
-    private lateinit var refreshDeviceButton: Button
-    private lateinit var restoreButton: Button
-    private lateinit var refreshCatalogButton: Button
+    private lateinit var networks: ConnectivityManager
     private lateinit var catalogStatus: TextView
     private lateinit var entries: GridLayout
     private lateinit var notice: TextView
     private lateinit var progress: ProgressBar
-    private lateinit var backButton: Button
+    private lateinit var backButton: ImageButton
+    private lateinit var refreshCatalogButton: ImageButton
+    private lateinit var moreButton: ImageButton
     private var english = false
     private var host: String? = null
     private var activeId: String? = null
@@ -61,13 +62,17 @@ internal class InstrumentMarketActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         english = intent.getStringExtra(EXTRA_LANGUAGE) == "en"
-        host = intent.getStringExtra(EXTRA_HOST)?.let { runCatching { DashboardPolicy.localHost(it) }.getOrNull() }
+        networks = getSystemService(ConnectivityManager::class.java)
+        host = intent.getStringExtra(EXTRA_HOST)
+            ?.let { runCatching { DashboardPolicy.localHost(it) }.getOrNull() }
+            ?: CompanionService.rememberedWifiHost(this)
+                ?.let { runCatching { DashboardPolicy.localHost(it) }.getOrNull() }
+            ?: setupAccessPointHost()
         val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         theme = CompanionTheme.fromDashboard(intent.getBooleanExtra(CompanionTheme.EXTRA_DARK, systemDark),
             intent.getStringExtra(CompanionTheme.EXTRA_COLORS))
         val context = applicationContext
         storage = File(filesDir, "instrument-market")
-        val networks = getSystemService(ConnectivityManager::class.java)
         api = InstrumentThemeApi(
             openInternet = { CompanionMaps.openConnection(context, it.toString()) },
             openLan = { openDeviceConnection(networks, it) },
@@ -95,30 +100,29 @@ internal class InstrumentMarketActivity : Activity() {
         val root = column().apply { setBackgroundColor(theme.page) }
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(4), dp(16), dp(4))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        backButton = button(text("返回", "Back")) { onBackPressed() }
-        header.addView(backButton)
-        header.addView(label(text("仪表市场", "Instrument market"), 23, theme.text, true).apply {
-            setPadding(dp(12), 0, 0, 0)
+        backButton = iconButton(R.drawable.ic_arrow_back_24, text("返回", "Back")) { onBackPressed() }
+        header.addView(backButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(label(text("仪表市场", "Instrument market"), 20, theme.text, true).apply {
+            setPadding(dp(8), 0, 0, 0)
             isAccessibilityHeading = true
-        })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        moreButton = iconButton(R.drawable.ic_more_vert_24, text("更多", "More")) {
+            showMoreMenu()
+        }
+        header.addView(moreButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        refreshCatalogButton = iconButton(R.drawable.ic_refresh_24, text("刷新市场", "Refresh market")) {
+            reloadCatalog()
+        }
+        header.addView(refreshCatalogButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         root.addView(header)
         val activityStatus = column().apply { setPadding(dp(20), 0, dp(20), 0) }
         root.addView(activityStatus)
         val scroll = ScrollView(this).apply { isFillViewport = true }
-        val body = column().apply { setPadding(dp(16), dp(8), dp(16), dp(24)) }
+        val body = column().apply { setPadding(dp(12), dp(8), dp(12), dp(16)) }
         scroll.addView(body)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        val deviceCard = card(body)
-        deviceCard.addView(label(text("车载仪表", "Vehicle instrument"), 18, theme.text, true))
-        current = label("", 15, theme.muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        deviceCard.addSpaced(current)
-        refreshDeviceButton = button(text("刷新设备状态", "Refresh device status")) { refreshDevice() }
-        if (host != null) deviceCard.addSpaced(refreshDeviceButton)
-        restoreButton = button(text("恢复默认仪表", "Restore default instrument")) { restoreDefault() }
-        deviceCard.addSpaced(restoreButton)
 
         notice = label("", 15, theme.text).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -132,13 +136,8 @@ internal class InstrumentMarketActivity : Activity() {
         }
         activityStatus.addSpaced(progress)
 
-        val catalogControls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        catalogControls.addView(label(text("可下载仪表", "Available instruments"), 18, theme.text, true), LinearLayout.LayoutParams(0, -2, 1f))
-        refreshCatalogButton = button(text("刷新市场", "Refresh market")) { reloadCatalog() }
-        catalogControls.addView(refreshCatalogButton)
-        body.addSpaced(catalogControls)
         catalogStatus = label("", 14, theme.muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        body.addSpaced(catalogStatus)
+        body.addView(catalogStatus)
         entries = GridLayout(this).apply {
             columnCount = 3
             useDefaultMargins = false
@@ -173,7 +172,7 @@ internal class InstrumentMarketActivity : Activity() {
     }
 
     private fun refreshDevice() {
-        val target = host ?: return
+        val target = host ?: setupAccessPointHost()?.also { host = it } ?: return
         if (loadingDevice || operation == Operation.APPLY || operation == Operation.RESTORE) return
         loadingDevice = true
         deviceError = null
@@ -191,6 +190,18 @@ internal class InstrumentMarketActivity : Activity() {
                 render()
             }
         }
+    }
+
+    private fun setupAccessPointHost(): String? {
+        for (network in networks.allNetworks) {
+            if (networks.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) continue
+            val routes = networks.getLinkProperties(network)?.routes.orEmpty()
+            if (routes.any { it.isDefaultRoute && it.gateway?.hostAddress == SETUP_AP_HOST }) {
+                return SETUP_AP_HOST
+            }
+        }
+        return null
     }
 
     private fun reloadCatalog() {
@@ -315,22 +326,19 @@ internal class InstrumentMarketActivity : Activity() {
 
     private fun render() {
         val active = activeId
-        current.text = when {
-            host == null -> text("请从车辆设置连接设备的 Wi-Fi 或 LAN 后应用仪表。", "Connect to the device over Wi-Fi or LAN in Vehicle Settings to apply an instrument.")
-            loadingDevice -> text("正在读取仪表状态…", "Reading current instrument…")
-            active != null -> text("当前仪表 · ${activeName(active)}", "Current instrument · ${activeName(active)}")
-            else -> deviceError ?: ""
-        }
         val applying = operation == Operation.APPLY || operation == Operation.RESTORE
-        backButton.available(!applying)
-        refreshDeviceButton.available(!loadingDevice && !applying)
-        restoreButton.visibility = if (active != null && active != InstrumentThemeApi.DEFAULT_THEME) View.VISIBLE else View.GONE
-        restoreButton.available(canChangeTheme())
-        refreshCatalogButton.available(!loadingCatalog && operation == null)
+        backButton.isEnabled = !applying
+        backButton.alpha = if (applying) 0.45f else 1f
+        refreshCatalogButton.isEnabled = !loadingCatalog && operation == null
+        refreshCatalogButton.alpha = if (refreshCatalogButton.isEnabled) 1f else 0.45f
+        moreButton.isEnabled = !applying
+        moreButton.alpha = if (applying) 0.45f else 1f
         catalogStatus.text = when {
             loadingCatalog -> text("正在加载市场…", "Loading market…")
             catalogError != null && catalog != null -> "$catalogError ${text("已显示缓存目录。", "Showing the cached catalog.")}"
             catalogError != null -> catalogError
+            host == null -> text("请先在车辆设置中连接设备 Wi‑Fi。", "Connect to the device Wi-Fi in Vehicle Settings.")
+            deviceError != null -> deviceError
             catalog?.themes?.isEmpty() == true -> text("暂无可下载的仪表。", "No instruments available.")
             else -> ""
         }
@@ -347,13 +355,15 @@ internal class InstrumentMarketActivity : Activity() {
                 setImageResource(if (item.id.contains("fireblade", ignoreCase = true))
                     R.drawable.instrument_market_fireblade else R.drawable.instrument_market_s1000rr)
             }
-            tile.addView(image, LinearLayout.LayoutParams(-1, dp(76)))
+            val cellWidth = (resources.displayMetrics.widthPixels - dp(48)) / 3
+            val previewHeight = (cellWidth * 3 / 4).coerceIn(dp(78), dp(132))
+            tile.addView(image, LinearLayout.LayoutParams(-1, previewHeight))
             tile.addSpaced(label(item.name(english), 15, theme.text, true))
             when {
                 active == item.id -> tile.addSpaced(label(text("使用中", "Active"), 14, theme.primary))
                 item.sha256 in downloaded -> {
                     tile.addSpaced(label(text("已下载", "Downloaded"), 13, theme.muted))
-                    tile.addSpaced(button(text("应用", "Apply"), true) { apply(item) }.apply {
+                    tile.addSpaced(button(text("应用到 ESP32", "Apply to ESP32"), true) { apply(item) }.apply {
                         available(canApplyTheme())
                     })
                 }
@@ -368,6 +378,22 @@ internal class InstrumentMarketActivity : Activity() {
                 height = -2
                 setMargins(dp(4), dp(4), dp(4), dp(4))
             })
+        }
+    }
+
+    private fun showMoreMenu() {
+        PopupMenu(this, moreButton).apply {
+            menu.add(text("刷新设备状态", "Refresh device status")).isEnabled = !loadingDevice && operation == null
+            menu.add(text("恢复默认仪表", "Restore default instrument")).isEnabled = canChangeTheme()
+            setOnMenuItemClickListener { item ->
+                when (item.title.toString()) {
+                    text("刷新设备状态", "Refresh device status") -> refreshDevice()
+                    text("恢复默认仪表", "Restore default instrument") -> restoreDefault()
+                    else -> return@setOnMenuItemClickListener false
+                }
+                true
+            }
+            show()
         }
     }
 
@@ -442,15 +468,20 @@ internal class InstrumentMarketActivity : Activity() {
         setOnClickListener { click() }
     }
 
+    private fun iconButton(icon: Int, description: String, click: () -> Unit) = ImageButton(this).apply {
+        contentDescription = description
+        setImageResource(icon)
+        imageTintList = ColorStateList.valueOf(theme.text)
+        scaleType = ImageView.ScaleType.CENTER
+        background = RippleDrawable(ColorStateList.valueOf(0x22000000),
+            rounded(theme.surface, 24), rounded(Color.WHITE, 24))
+        stateListAnimator = null
+        setOnClickListener { click() }
+    }
+
     private fun Button.available(value: Boolean) {
         isEnabled = value
         alpha = if (value) 1f else 0.45f
-    }
-
-    private fun card(parent: LinearLayout) = column().apply {
-        background = rounded(theme.surface, 18)
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-        parent.addSpaced(this)
     }
 
     private fun LinearLayout.addSpaced(view: View) {
@@ -475,6 +506,7 @@ internal class InstrumentMarketActivity : Activity() {
     }
 
     companion object {
+        private const val SETUP_AP_HOST = "192.168.4.1"
         private const val EXTRA_HOST = "instrument_market_device"
         private const val EXTRA_LANGUAGE = "instrument_market_language"
 
