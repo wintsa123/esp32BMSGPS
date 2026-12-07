@@ -28,6 +28,12 @@ LV_FONT_DECLARE(wlanJZ);
 #if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
 LV_FONT_DECLARE(controller_digits_72);
 #endif
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+LV_FONT_DECLARE(fireblade_digits_64);
+LV_FONT_DECLARE(fireblade_info_digits_12);
+LV_FONT_DECLARE(fireblade_info_units_8);
+LV_FONT_DECLARE(fireblade_scale_digits_14);
+#endif
 LV_FONT_DECLARE(settings_zh_10);
 LV_FONT_DECLARE(settings_zh_13);
 LV_FONT_DECLARE(settings_zh_16);
@@ -144,7 +150,12 @@ LV_FONT_DECLARE(settings_zh_18);
 #define QUICK_LOCK_ICON_W 24
 #define QUICK_LOCK_ICON_H 28
 #define DASHBOARD_CELL_STAT_COUNT 4U
+#define SPEED_DASHBOARD_SCALE_LABEL_COUNT 6U
 #define BOOT_CHARGE_SEGMENT_COUNT 10U
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+#define FIREBLADE_SPEED_TICK_COUNT 18U
+#define FIREBLADE_SCALE_LABEL_COUNT ((FIREBLADE_SPEED_TICK_COUNT / 2U) + 1U)
+#endif
 #define OTA_BAR_SEGMENT_COUNT 20U
 #define DASHBOARD_CELL_KEY_BITMAP_W 28
 #define DASHBOARD_CELL_KEY_BITMAP_H 16
@@ -404,8 +415,45 @@ typedef struct {
     lv_obj_t *music_control_captions[5];
     lv_obj_t *controller_page;
     dashboard_static_cache_t battery_static_cache;
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+    dashboard_static_cache_t fireblade_static_cache;
+#endif
     instrument_view_t instrument_dashboard;
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+    lv_obj_t *s1000rr_page;
+    lv_obj_t *speed_art;
+    lv_obj_t *speed;
+    lv_obj_t *gps_speed_unit;
+    lv_obj_t *gps_detail;
+    lv_obj_t *speed_soc;
+    lv_obj_t *speed_consumption;
+    lv_obj_t *speed_controller_temp;
+    lv_obj_t *speed_motor_temp;
+    lv_obj_t *speed_gear;
+    lv_obj_t *speed_scale_labels[SPEED_DASHBOARD_SCALE_LABEL_COUNT];
+    char gps_speed_buf[12];
+    char gps_speed_unit_buf[8];
+    char gps_uptime_buf[24];
+    char speed_soc_buf[8];
+    char speed_consumption_buf[20];
+    char speed_controller_temp_buf[16];
+    char speed_motor_temp_buf[16];
+    char speed_gear_buf[8];
+    char speed_scale_buf[SPEED_DASHBOARD_SCALE_LABEL_COUNT][8];
+    uint32_t speed_art_signature;
+    uint32_t speed_bar_fill;
+    bool speed_art_signature_valid;
+    bool speed_gps_fix_valid;
+#if CONFIG_ESP_BMS_LVGL_UI_DRAG_DIAGNOSTICS
+    uint32_t speed_art_draw_count;
+    uint32_t speed_art_draw_max_us;
+    uint64_t speed_art_draw_elapsed_us;
+#endif
+#endif
     instrument_view_t boot_instrument;
+    lv_obj_t *boot_brand_mark;
+    lv_obj_t *boot_rr_mark;
+    esp_bms_boot_animation_style_t boot_native_style;
     lv_obj_t *boot_overlay;
     lv_obj_t *boot_status;
     lv_obj_t *boot_progress;
@@ -538,6 +586,47 @@ typedef struct {
     char controller_rpm_buf[16];
     char controller_temp_buf[12];
     char controller_motor_temp_buf[12];
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+    lv_obj_t *fireblade_page;
+    lv_obj_t *fireblade_time;
+    lv_obj_t *fireblade_controller_temp;
+    lv_obj_t *fireblade_motor_temp;
+    lv_obj_t *fireblade_soc;
+    lv_obj_t *fireblade_consumption;
+    lv_obj_t *fireblade_consumption_unit;
+    lv_obj_t *fireblade_range;
+    lv_obj_t *fireblade_average_speed;
+    lv_obj_t *fireblade_average_speed_unit;
+    lv_obj_t *fireblade_date;
+    lv_obj_t *fireblade_gear;
+    lv_obj_t *fireblade_gear_unit;
+    lv_obj_t *fireblade_speed;
+    lv_obj_t *fireblade_speed_unit;
+    lv_obj_t *fireblade_needle_black;
+    lv_obj_t *fireblade_needle_red;
+    char fireblade_time_buf[8];
+    char fireblade_controller_temp_buf[24];
+    char fireblade_motor_temp_buf[8];
+    char fireblade_soc_buf[8];
+    char fireblade_consumption_buf[12];
+    char fireblade_consumption_unit_buf[8];
+    char fireblade_range_buf[8];
+    char fireblade_average_speed_buf[8];
+    char fireblade_average_speed_unit_buf[8];
+    char fireblade_date_buf[24];
+    char fireblade_gear_buf[4];
+    char fireblade_gear_unit_buf[8];
+    char fireblade_speed_buf[8];
+    char fireblade_speed_unit_buf[8];
+    lv_point_precise_t fireblade_tick_points[FIREBLADE_SCALE_LABEL_COUNT][2];
+    lv_point_precise_t fireblade_needle_black_points[3];
+    lv_point_precise_t fireblade_needle_red_points[3];
+    lv_point_t fireblade_needle_center;
+    int32_t fireblade_needle_radius;
+    uint32_t fireblade_needle_signature;
+    bool fireblade_needle_signature_valid;
+    bool native_fireblade_dashboard;
+#endif
     char boot_status_buf[24];
     char boot_progress_buf[8];
     char ota_status_buf[24];
@@ -1004,8 +1093,25 @@ void set_controller_dashboard(const esp_bms_dashboard_snapshot_t *snapshot);
 lv_obj_t *controller_dashboard_label(lv_obj_t *parent, const char *text, int32_t x, int32_t y, int32_t w, int32_t h, const lv_font_t *font, lv_color_t color);
 void speed_dashboard_style_apply(const esp_bms_dashboard_snapshot_t *snapshot);
 
+/* ---- fireblade ---- */
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+void create_fireblade_dashboard(lv_obj_t *parent);
+void set_fireblade_dashboard(const esp_bms_dashboard_snapshot_t *snapshot);
+#endif
+
 
 /* ---- speed ---- */
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+void create_s1000rr_dashboard(lv_obj_t *parent);
+void set_s1000rr_dashboard(const esp_bms_dashboard_snapshot_t *snapshot);
+#endif
+lv_point_t speed_dashboard_point(int32_t x, int32_t y);
+void speed_dashboard_draw_triangle(lv_layer_t *layer, lv_point_t p0, lv_point_t p1,
+                                   lv_point_t p2, lv_color_t color);
+esp_bms_boot_animation_style_t native_instrument_style(const esp_bms_instrument_theme_t *theme);
+lv_obj_t *native_instrument_page(esp_bms_boot_animation_style_t style);
+void native_instrument_show(esp_bms_boot_animation_style_t style, lv_obj_t *parent,
+                            const esp_bms_dashboard_snapshot_t *snapshot);
 void gps_label_set(lv_obj_t *label_obj, char *buffer, size_t buffer_len, const char *text);
 bool instrument_theme_available(const esp_bms_instrument_theme_t *theme);
 void instrument_view_create(instrument_view_t *view, lv_obj_t *parent);

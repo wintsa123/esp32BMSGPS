@@ -472,8 +472,90 @@ static void create_controller_dashboard(void)
 }
 #endif
 
+esp_bms_boot_animation_style_t native_instrument_style(const esp_bms_instrument_theme_t *theme)
+{
+    if (instrument_theme_available(theme)) {
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+        if (strcmp(theme->id, "s1000rr") == 0) {
+            return ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR;
+        }
+#endif
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+        if (strcmp(theme->id, "fireblade") == 0) {
+            return ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
+        }
+#endif
+    }
+    return ESP_BMS_BOOT_ANIMATION_CHARGE;
+}
+
+lv_obj_t *native_instrument_page(esp_bms_boot_animation_style_t style)
+{
+    switch (style) {
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+    case ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR:
+        return s_ui.s1000rr_page;
+#endif
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+    case ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE:
+        return s_ui.fireblade_page;
+#endif
+    default:
+        return NULL;
+    }
+}
+
+void native_instrument_show(esp_bms_boot_animation_style_t style, lv_obj_t *parent,
+                            const esp_bms_dashboard_snapshot_t *snapshot)
+{
+    (void)parent;
+    (void)snapshot;
+    switch (style) {
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+    case ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR:
+        if (!s_ui.s1000rr_page) {
+            create_s1000rr_dashboard(parent);
+        }
+        set_s1000rr_dashboard(snapshot);
+        break;
+#endif
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+    case ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE:
+        if (!s_ui.fireblade_page) {
+            create_fireblade_dashboard(parent);
+        }
+        set_fireblade_dashboard(snapshot);
+        break;
+#endif
+    default:
+        break;
+    }
+}
+
 static void dashboard_instrument_apply(const esp_bms_dashboard_snapshot_t *snapshot)
 {
+    // ????????????????????
+    if (s_ui.boot_native_style != ESP_BMS_BOOT_ANIMATION_CHARGE) {
+        return;
+    }
+
+    const esp_bms_boot_animation_style_t native_style =
+        native_instrument_style(&snapshot->instrument_theme);
+    lv_obj_t *bmw = native_instrument_page(ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR);
+    lv_obj_t *honda = native_instrument_page(ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE);
+    if (bmw && native_style != ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR) {
+        lv_obj_delete(bmw);
+    }
+    if (honda && native_style != ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE) {
+        lv_obj_delete(honda);
+    }
+    if (native_style != ESP_BMS_BOOT_ANIMATION_CHARGE) {
+        set_obj_hidden(s_ui.instrument_dashboard.object, true);
+        set_obj_hidden(s_ui.controller_page, true);
+        native_instrument_show(native_style, s_ui.gps_page, snapshot);
+        return;
+    }
+
     bool themed = instrument_theme_available(&snapshot->instrument_theme);
 #if ESP_BMS_FEATURE_DASHBOARD_CONTROLLER
     if (!themed && !s_ui.controller_page) {

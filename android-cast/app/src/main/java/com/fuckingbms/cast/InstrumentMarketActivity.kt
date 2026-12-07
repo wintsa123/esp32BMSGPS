@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.util.AtomicFile
 import android.view.Gravity
 import android.view.View
@@ -350,7 +351,7 @@ internal class InstrumentMarketActivity : Activity() {
                 setPadding(dp(8), dp(8), dp(8), dp(8))
             }
             val image = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = text("${item.name(english)} 仪表预览", "${item.name(english)} instrument preview")
                 setImageResource(if (item.id.contains("fireblade", ignoreCase = true))
                     R.drawable.instrument_market_fireblade else R.drawable.instrument_market_s1000rr)
@@ -358,19 +359,27 @@ internal class InstrumentMarketActivity : Activity() {
             val cellWidth = (resources.displayMetrics.widthPixels - dp(48)) / 3
             val previewHeight = (cellWidth * 3 / 4).coerceIn(dp(78), dp(132))
             tile.addView(image, LinearLayout.LayoutParams(-1, previewHeight))
-            tile.addSpaced(label(item.name(english), 15, theme.text, true))
-            when {
-                active == item.id -> tile.addSpaced(label(text("使用中", "Active"), 14, theme.primary))
-                item.sha256 in downloaded -> {
-                    tile.addSpaced(label(text("已下载", "Downloaded"), 13, theme.muted))
-                    tile.addSpaced(button(text("应用到 ESP32", "Apply to ESP32"), true) { apply(item) }.apply {
-                        available(canApplyTheme())
-                    })
+            tile.addSpaced(label(item.name(english), 15, theme.text, true).apply {
+                setLines(2)
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val action = when {
+                active == item.id -> button(text("???", "In use")) {}.apply {
+                    isEnabled = false
+                    background = rounded(theme.inset, 24)
+                    setTextColor(theme.muted)
                 }
-                else -> tile.addSpaced(button(text("下载", "Download"), true) { download(item) }.apply {
+                item.sha256 in downloaded -> button(text("??? ESP32", "Apply to ESP32"), true) { apply(item) }.apply {
+                    available(canApplyTheme())
+                }
+                else -> button(text("??", "Download"), true) { download(item) }.apply {
                     available(!loadingCatalog && operation == null)
-                })
+                }
             }
+            action.setLines(2)
+            action.ellipsize = TextUtils.TruncateAt.END
+            action.setPadding(dp(4), dp(6), dp(4), dp(6))
+            tile.addSpaced(action)
             entries.addView(tile, GridLayout.LayoutParams(
                 GridLayout.spec(GridLayout.UNDEFINED, 1f), GridLayout.spec(GridLayout.UNDEFINED, 1f),
             ).apply {

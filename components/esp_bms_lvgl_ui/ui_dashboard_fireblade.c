@@ -5,6 +5,23 @@
 #include "esp_bms_lvgl_ui_internal.h"
 
 #if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+
+#define FIREBLADE_ARC_START_ANGLE 120
+#define FIREBLADE_ARC_SWEEP_ANGLE 234
+#define FIREBLADE_GEAR_RADIUS 29
+
+static const lv_color_t COLOR_FIREBLADE_RED = LV_COLOR_MAKE(0xf4, 0x18, 0x25);
+static const lv_color_t COLOR_FIREBLADE_BLACK = LV_COLOR_MAKE(0x05, 0x05, 0x05);
+static const lv_color_t COLOR_FIREBLADE_BRIDGE = LV_COLOR_MAKE(0x33, 0x33, 0x33);
+static const lv_color_t COLOR_FIREBLADE_MODE = LV_COLOR_MAKE(0x7f, 0x7f, 0x7e);
+static const lv_color_t COLOR_FIREBLADE_GRAY = LV_COLOR_MAKE(0xdf, 0xe0, 0xe2);
+static const lv_color_t COLOR_FIREBLADE_DANGER_BG = LV_COLOR_MAKE(0xff, 0xcf, 0xcf);
+static const lv_color_t COLOR_FIREBLADE_GREEN = LV_COLOR_MAKE(0x08, 0xa8, 0x13);
+static const lv_color_t COLOR_FIREBLADE_GEAR_BORDER = LV_COLOR_MAKE(0xc8, 0xc8, 0xc8);
+static const char *const FIREBLADE_SCALE_LABELS[FIREBLADE_SCALE_LABEL_COUNT] = {
+    "0", "20", "40", "60", "80", "100", "120", "140", "160", "180",
+};
+
 static lv_point_t fireblade_circle_point(lv_point_t center, int32_t radius, int32_t angle)
 {
     return speed_dashboard_point(
@@ -1236,9 +1253,21 @@ void set_fireblade_dashboard(const esp_bms_dashboard_snapshot_t *snapshot)
     }
 }
 
-void create_fireblade_dashboard(void)
+static void fireblade_close_event_cb(lv_event_t *event)
 {
-    s_ui.fireblade_page = lv_obj_create(s_ui.gps_page);
+    if (lv_event_get_target(event) == s_ui.fireblade_page) {
+        dashboard_static_cache_release_one(&s_ui.fireblade_static_cache);
+        s_ui.fireblade_page = NULL;
+    }
+}
+
+void create_fireblade_dashboard(lv_obj_t *parent)
+{
+    if (s_ui.fireblade_page) {
+        return;
+    }
+    s_ui.fireblade_page = lv_obj_create(parent);
+    lv_obj_add_event_cb(s_ui.fireblade_page, fireblade_close_event_cb, LV_EVENT_DELETE, NULL);
     clear_style(s_ui.fireblade_page);
     lv_obj_set_pos(s_ui.fireblade_page, 0, 0);
     lv_obj_set_size(s_ui.fireblade_page, s_ui.width, s_ui.height);
@@ -1249,17 +1278,19 @@ void create_fireblade_dashboard(void)
     lv_obj_set_style_border_opa(s_ui.fireblade_page, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_clear_flag(s_ui.fireblade_page, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     s_ui.fireblade_needle_signature_valid = false;
+    s_ui.native_fireblade_dashboard = false;
     const bool portrait = s_ui.width < s_ui.height;
-    if (dashboard_native_landscape_enabled()) {
+    if (s_ui.width == (int32_t)DASHBOARD_STATIC_CACHE_WIDTH &&
+        s_ui.height == (int32_t)DASHBOARD_STATIC_CACHE_HEIGHT) {
         fireblade_create_native_landscape(s_ui.fireblade_page);
     } else if (s_ui.width == 320 && s_ui.height == 480) {
         fireblade_create_native_portrait(s_ui.fireblade_page);
     } else {
         lv_obj_t *viewport = dashboard_viewport(s_ui.fireblade_page, portrait);
         if (portrait) {
-        fireblade_create_portrait(viewport);
+            fireblade_create_portrait(viewport);
         } else {
-        fireblade_create_landscape(viewport);
+            fireblade_create_landscape(viewport);
         }
     }
 }

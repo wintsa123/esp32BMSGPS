@@ -514,7 +514,8 @@ bool esp_bms_lvgl_ui_simulator_settings_scroll_smoke(void);
 uint32_t esp_bms_lvgl_ui_simulator_object_count(void);
 uint8_t esp_bms_lvgl_ui_simulator_static_cache_count(void);
 bool esp_bms_lvgl_ui_simulator_instrument_matches(const esp_bms_instrument_theme_t *theme);
-bool esp_bms_lvgl_ui_simulator_boot_matches(uint8_t layout, uint8_t progress_percent);
+bool esp_bms_lvgl_ui_simulator_boot_matches(const esp_bms_instrument_theme_t *theme,
+                                           uint8_t progress_percent);
 bool esp_bms_lvgl_ui_simulator_snapshot_matches(const esp_bms_dashboard_snapshot_t *snapshot);
 bool esp_bms_lvgl_ui_simulator_music_smoke(void);
 bool esp_bms_lvgl_ui_simulator_native_gesture_smoke(void);

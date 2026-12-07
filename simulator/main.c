@@ -714,8 +714,19 @@ static bool run_capability_matrix(host_app_t *app)
     return esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK;
 }
 
+enum {
+    SIMULATOR_THEME_S1000RR = 100,
+    SIMULATOR_THEME_FIREBLADE,
+};
+
 static esp_bms_instrument_theme_t simulator_instrument_theme(uint8_t layout)
 {
+    if (layout == SIMULATOR_THEME_S1000RR) {
+        return (esp_bms_instrument_theme_t) { .layout = ESP_BMS_INSTRUMENT_LAYOUT_ARC, .id = "s1000rr" };
+    }
+    if (layout == SIMULATOR_THEME_FIREBLADE) {
+        return (esp_bms_instrument_theme_t) { .layout = ESP_BMS_INSTRUMENT_LAYOUT_BAR, .id = "fireblade" };
+    }
     if (layout == ESP_BMS_INSTRUMENT_LAYOUT_ARC) {
         return (esp_bms_instrument_theme_t) {
             .layout = layout,
@@ -743,10 +754,7 @@ static esp_bms_instrument_theme_t simulator_instrument_theme(uint8_t layout)
 
 static bool run_boot_style_smoke(host_app_t *app, uint8_t layout)
 {
-    static const uint8_t progress_steps[] = { 0U, 25U, 50U, 75U, 100U };
-    const uint8_t rendered_layout = layout == ESP_BMS_INSTRUMENT_LAYOUT_ARC ||
-                                    layout == ESP_BMS_INSTRUMENT_LAYOUT_BAR ? layout :
-                                        ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
+    static const uint8_t progress_steps[] = { 0U, 25U, 32U, 39U, 40U, 50U, 70U, 85U, 100U };
     app->snapshot.instrument_theme = simulator_instrument_theme(layout);
     if (esp_bms_lvgl_ui_boot_start(&app->snapshot) != ESP_OK) {
         return false;
@@ -754,7 +762,7 @@ static bool run_boot_style_smoke(host_app_t *app, uint8_t layout)
     for (size_t index = 0; index < sizeof(progress_steps) / sizeof(progress_steps[0]); ++index) {
         const uint8_t progress = progress_steps[index];
         if (esp_bms_lvgl_ui_boot_update(progress, "BOOT") != ESP_OK ||
-            !esp_bms_lvgl_ui_simulator_boot_matches(rendered_layout, progress)) {
+            !esp_bms_lvgl_ui_simulator_boot_matches(&app->snapshot.instrument_theme, progress)) {
             return false;
         }
         lv_timer_handler();
@@ -769,7 +777,14 @@ static bool run_instrument_theme_smoke(host_app_t *app)
 {
     static const uint8_t layouts[] = { ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT,
                                        ESP_BMS_INSTRUMENT_LAYOUT_ARC,
-                                       ESP_BMS_INSTRUMENT_LAYOUT_BAR, UINT8_MAX };
+                                       ESP_BMS_INSTRUMENT_LAYOUT_BAR, UINT8_MAX,
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+                                       SIMULATOR_THEME_S1000RR,
+#endif
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+                                       SIMULATOR_THEME_FIREBLADE,
+#endif
+                                       ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT };
     if (esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_GPS, false) != ESP_OK) {
         return false;
     }
@@ -780,13 +795,20 @@ static bool run_instrument_theme_smoke(host_app_t *app)
             return false;
         }
     }
-    app->snapshot.instrument_theme = simulator_instrument_theme(ESP_BMS_INSTRUMENT_LAYOUT_ARC);
-    rotate_display(app);
-    const bool portrait_ok = esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK &&
-        esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme);
-    rotate_display(app);
-    return esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK && portrait_ok &&
-           esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme);
+    for (size_t index = 0; index < sizeof(layouts) / sizeof(layouts[0]); ++index) {
+        app->snapshot.instrument_theme = simulator_instrument_theme(layouts[index]);
+        rotate_display(app);
+        const bool portrait_ok = esp_bms_lvgl_ui_update(&app->snapshot) == ESP_OK &&
+            esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme);
+        rotate_display(app);
+        if (!portrait_ok || esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK ||
+            esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_BATTERY, false) != ESP_OK ||
+            esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_GPS, false) != ESP_OK ||
+            !esp_bms_lvgl_ui_simulator_instrument_matches(&app->snapshot.instrument_theme)) {
+            return false;
+        }
+    }
+    return true;
 }
 #endif
 
@@ -902,6 +924,27 @@ static bool run_native_dashboard_stress(host_app_t *app)
 
 static bool run_headless_feature_matrix(host_app_t *app)
 {
+    if (!run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT) ||
+        !run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_ARC) ||
+        !run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_BAR) ||
+        !run_boot_style_smoke(app, UINT8_MAX) ||
+        (ESP_BMS_FEATURE_DASHBOARD_S1000RR && !run_boot_style_smoke(app, SIMULATOR_THEME_S1000RR)) ||
+        (ESP_BMS_FEATURE_DASHBOARD_FIREBLADE && !run_boot_style_smoke(app, SIMULATOR_THEME_FIREBLADE))) {
+        fputs("instrument boot smoke failed\n", stderr);
+        return false;
+    }
+#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
+    if (!run_instrument_theme_smoke(app)) {
+        fputs("instrument theme selection smoke failed\n", stderr);
+        return false;
+    }
+#endif
+    init_snapshot(app);
+    if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK ||
+        esp_bms_lvgl_ui_set_page(ESP_BMS_LVGL_PAGE_BATTERY, false) != ESP_OK) {
+        return false;
+    }
+    puts("instrument theme and boot smoke passed");
     const bool speed_source_ok = speed_source_matrix_passes();
     const bool capability_ok = run_capability_matrix(app);
     if (!esp_bms_lvgl_ui_simulator_music_smoke()) {
@@ -946,19 +989,6 @@ static bool run_headless_feature_matrix(host_app_t *app)
         fputs("snapshot restore smoke failed\n", stderr);
         return false;
     }
-    if (!run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT) ||
-        !run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_ARC) ||
-        !run_boot_style_smoke(app, ESP_BMS_INSTRUMENT_LAYOUT_BAR) ||
-        !run_boot_style_smoke(app, UINT8_MAX)) {
-        fputs("instrument boot smoke failed\n", stderr);
-        return false;
-    }
-#if ESP_BMS_FEATURE_GPS || ESP_BMS_FEATURE_CONTROLLER
-    if (!run_instrument_theme_smoke(app)) {
-        fputs("instrument theme selection smoke failed\n", stderr);
-        return false;
-    }
-#endif
     init_snapshot(app);
     if (esp_bms_lvgl_ui_update(&app->snapshot) != ESP_OK) {
         return false;
@@ -1023,6 +1053,10 @@ int main(int argc, char **argv)
                 preview_dashboard_layout = ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT;
             } else if (strcmp(style, "bar") == 0) {
                 preview_dashboard_layout = ESP_BMS_INSTRUMENT_LAYOUT_BAR;
+            } else if (strcmp(style, "s1000rr") == 0) {
+                preview_dashboard_layout = SIMULATOR_THEME_S1000RR;
+            } else if (strcmp(style, "fireblade") == 0) {
+                preview_dashboard_layout = SIMULATOR_THEME_FIREBLADE;
             } else {
                 fprintf(stderr, "未知仪表风格: %s\n", style);
                 return 2;
@@ -1035,6 +1069,10 @@ int main(int argc, char **argv)
                 preview_boot_style = ESP_BMS_INSTRUMENT_LAYOUT_ARC;
             } else if (strcmp(style, "bar") == 0) {
                 preview_boot_style = ESP_BMS_INSTRUMENT_LAYOUT_BAR;
+            } else if (strcmp(style, "s1000rr") == 0) {
+                preview_boot_style = SIMULATOR_THEME_S1000RR;
+            } else if (strcmp(style, "fireblade") == 0) {
+                preview_boot_style = SIMULATOR_THEME_FIREBLADE;
             } else {
                 fprintf(stderr, "未知启动动画: %s\n", style);
                 return 2;

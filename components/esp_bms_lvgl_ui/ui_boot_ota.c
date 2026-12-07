@@ -3,6 +3,10 @@
  * 由 ui_split.py 从 esp_bms_lvgl_ui.c 拆分生成（按功能模块）。
  */
 #include "esp_bms_lvgl_ui_internal.h"
+#include "ui_boot_gauge_assets.inc"
+
+#define BOOT_GAUGE_BMW_RR_PERCENT 32U
+#define BOOT_GAUGE_BRAND_INTRO_PERCENT 40U
 static lv_obj_t *boot_line(lv_obj_t *parent,
                            int32_t x,
                            int32_t y,
@@ -27,6 +31,9 @@ static void boot_overlay_delete(void)
         lv_obj_delete(s_ui.boot_overlay);
     }
     s_ui.boot_overlay = NULL;
+    s_ui.boot_brand_mark = NULL;
+    s_ui.boot_rr_mark = NULL;
+    s_ui.boot_native_style = ESP_BMS_BOOT_ANIMATION_CHARGE;
     s_ui.boot_status = NULL;
     s_ui.boot_progress = NULL;
     s_ui.boot_scan_line = NULL;
@@ -175,6 +182,96 @@ static void boot_charge_create(void)
     lv_obj_move_foreground(s_ui.boot_scan_line);
 }
 
+static lv_obj_t *boot_gauge_image_create(lv_obj_t *parent, const lv_image_dsc_t *source)
+{
+    lv_obj_t *image = lv_image_create(parent);
+    lv_image_set_src(image, source);
+    lv_obj_center(image);
+    set_obj_hidden(image, true);
+    return image;
+}
+
+static void boot_gauge_hud_create(esp_bms_boot_animation_style_t style)
+{
+    dashboard_page_content_release(ESP_BMS_LVGL_PAGE_GPS);
+    lv_obj_t *overlay = boot_overlay_create(true);
+    s_ui.boot_native_style = style;
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+    if (style == ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE) {
+        s_ui.boot_brand_mark = boot_gauge_image_create(overlay, &boot_honda_image);
+        return;
+    }
+#endif
+    s_ui.boot_brand_mark = boot_gauge_image_create(overlay, &boot_bmw_image);
+    s_ui.boot_rr_mark = boot_gauge_image_create(overlay, &boot_rr_image);
+}
+
+static uint32_t boot_gauge_sweep_progress(uint8_t progress_percent)
+{
+    if (progress_percent <= BOOT_GAUGE_BRAND_INTRO_PERCENT) {
+        return 0U;
+    }
+    return ((uint32_t)(progress_percent - BOOT_GAUGE_BRAND_INTRO_PERCENT) * 100U) /
+           (100U - BOOT_GAUGE_BRAND_INTRO_PERCENT);
+}
+
+static uint16_t boot_gauge_demo_speed(uint8_t progress_percent)
+{
+    const uint16_t maximum = s_ui.boot_speed_unit == ESP_BMS_SPEED_UNIT_MPH
+                                 ? 1200U
+                                 : 1800U;
+    const uint32_t sweep_progress = boot_gauge_sweep_progress(progress_percent);
+    const uint32_t phase = sweep_progress <= 50U
+                               ? sweep_progress * 2U
+                               : (100U - sweep_progress) * 2U;
+    return (uint16_t)(((uint32_t)maximum * phase) / 100U);
+}
+
+static void boot_gauge_apply(uint8_t progress_percent)
+{
+    const bool intro = progress_percent < BOOT_GAUGE_BRAND_INTRO_PERCENT;
+    const bool rr_intro = s_ui.boot_rr_mark &&
+                          progress_percent >= BOOT_GAUGE_BMW_RR_PERCENT && intro;
+    const bool brand_intro = intro && !rr_intro;
+
+    if (!intro) {
+        esp_bms_dashboard_snapshot_t demo = s_ui.last_snapshot;
+        demo.speed_unit = s_ui.boot_speed_unit;
+        demo.speed_deci_units = boot_gauge_demo_speed(progress_percent);
+        esp_bms_dashboard_snapshot_flag_set(&demo, ESP_BMS_DASHBOARD_FLAG_GPS_FIX_VALID, true);
+        esp_bms_dashboard_snapshot_flag_set(&demo, ESP_BMS_DASHBOARD_FLAG_SPEED_VALID, true);
+        native_instrument_show(s_ui.boot_native_style, s_ui.boot_overlay, &demo);
+    }
+    set_obj_hidden(native_instrument_page(s_ui.boot_native_style), intro);
+    set_obj_hidden(s_ui.boot_brand_mark, !brand_intro);
+    set_obj_hidden(s_ui.boot_rr_mark, !rr_intro);
+    if (brand_intro) {
+        const uint32_t elapsed_ms = progress_percent * (ESP_BMS_BOOT_ANIMATION_DURATION_MS / 100U);
+        const uint32_t brand_end_percent = s_ui.boot_rr_mark ? BOOT_GAUGE_BMW_RR_PERCENT
+                                                             : BOOT_GAUGE_BRAND_INTRO_PERCENT;
+        const uint32_t fade_end = brand_end_percent * (ESP_BMS_BOOT_ANIMATION_DURATION_MS / 100U);
+        const uint32_t fade_length = s_ui.boot_rr_mark ? 120U : 200U;
+        const uint32_t fade_remaining = fade_end - elapsed_ms;
+        uint32_t opacity = LV_OPA_COVER / 4U + (elapsed_ms * LV_OPA_COVER) / 240U;
+        if (opacity > LV_OPA_COVER) {
+            opacity = LV_OPA_COVER;
+        }
+        if (fade_remaining < fade_length) {
+            opacity = (opacity * fade_remaining) / fade_length;
+        }
+        const uint32_t scale = (LV_SCALE_NONE * 82U) / 100U +
+                               (LV_SCALE_NONE * elapsed_ms) / 2000U;
+        lv_image_set_scale(s_ui.boot_brand_mark, LV_MIN(scale, LV_SCALE_NONE));
+        lv_obj_set_style_image_opa(s_ui.boot_brand_mark, (lv_opa_t)opacity, LV_PART_MAIN);
+    } else if (rr_intro) {
+        const uint32_t rr_elapsed_ms = (progress_percent - BOOT_GAUGE_BMW_RR_PERCENT) *
+                                       (ESP_BMS_BOOT_ANIMATION_DURATION_MS / 100U);
+        const uint32_t opacity = ((rr_elapsed_ms + 40U) * LV_OPA_COVER) / 100U;
+        lv_obj_set_style_image_opa(s_ui.boot_rr_mark,
+                                   (lv_opa_t)LV_MIN(opacity, LV_OPA_COVER), LV_PART_MAIN);
+    }
+}
+
 esp_err_t esp_bms_lvgl_ui_boot_start(const esp_bms_dashboard_snapshot_t *snapshot)
 {
     ESP_RETURN_ON_FALSE(snapshot, ESP_ERR_INVALID_ARG, TAG, "snapshot is required");
@@ -194,7 +291,11 @@ esp_err_t esp_bms_lvgl_ui_boot_start(const esp_bms_dashboard_snapshot_t *snapsho
     show_dashboard_view();
     move_to_page(ESP_BMS_LVGL_PAGE_BATTERY, false);
 
-    if (instrument_theme_available(&snapshot->instrument_theme)) {
+    const esp_bms_boot_animation_style_t native_style =
+        native_instrument_style(&snapshot->instrument_theme);
+    if (native_style != ESP_BMS_BOOT_ANIMATION_CHARGE) {
+        boot_gauge_hud_create(native_style);
+    } else if (instrument_theme_available(&snapshot->instrument_theme)) {
         instrument_view_create(&s_ui.boot_instrument, boot_overlay_create(true));
         instrument_view_sweep(&s_ui.boot_instrument, &snapshot->instrument_theme,
                               s_ui.boot_speed_unit, 0U);
@@ -212,7 +313,9 @@ esp_err_t esp_bms_lvgl_ui_boot_update(uint8_t progress_percent, const char *stat
                         ESP_ERR_INVALID_STATE, TAG, "boot animation is not active");
 
     const uint8_t progress = progress_percent > 100U ? 100U : progress_percent;
-    if (s_ui.boot_instrument.object) {
+    if (s_ui.boot_native_style != ESP_BMS_BOOT_ANIMATION_CHARGE) {
+        boot_gauge_apply(progress);
+    } else if (s_ui.boot_instrument.object) {
         instrument_view_sweep(&s_ui.boot_instrument, &s_ui.boot_instrument.theme,
                               s_ui.boot_speed_unit, progress);
     } else {

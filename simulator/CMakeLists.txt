@@ -44,6 +44,12 @@ target_link_libraries(lvgl PUBLIC esp_bms_simulator_sdl2)
 if(NOT DEFINED ESP_BMS_FEATURE_DASHBOARD_CONTROLLER)
     set(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER 1)
 endif()
+if(NOT DEFINED ESP_BMS_FEATURE_DASHBOARD_S1000RR)
+    set(ESP_BMS_FEATURE_DASHBOARD_S1000RR 1)
+endif()
+if(NOT DEFINED ESP_BMS_FEATURE_DASHBOARD_FIREBLADE)
+    set(ESP_BMS_FEATURE_DASHBOARD_FIREBLADE 1)
+endif()
 if(NOT DEFINED ESP_BMS_FEATURE_AUDIO)
     set(ESP_BMS_FEATURE_AUDIO 1)
 endif()
@@ -99,6 +105,15 @@ if(ESP_BMS_FEATURE_DASHBOARD_CONTROLLER)
         "${REPO_ROOT}/components/esp_bms_lvgl_ui/controller_digits_72.c"
     )
 endif()
+if(ESP_BMS_FEATURE_DASHBOARD_FIREBLADE)
+    list(APPEND ESP_BMS_SIMULATOR_SRCS
+        "${REPO_ROOT}/components/esp_bms_lvgl_ui/ui_dashboard_fireblade.c"
+        "${REPO_ROOT}/components/esp_bms_lvgl_ui/fireblade_digits_64.c"
+        "${REPO_ROOT}/components/esp_bms_lvgl_ui/fireblade_info_digits_12.c"
+        "${REPO_ROOT}/components/esp_bms_lvgl_ui/fireblade_info_units_8.c"
+        "${REPO_ROOT}/components/esp_bms_lvgl_ui/fireblade_scale_digits_14.c"
+    )
+endif()
 
 file(GLOB ESP_BMS_SIM_CONTROLLER_SRCS
     "${REPO_ROOT}/components/esp_bms_controller_protocol/*.c"
@@ -136,6 +151,8 @@ target_compile_definitions(esp_bms_lvgl_simulator PRIVATE
     ESP_BMS_LVGL_UI_SIMULATOR=1
     SDL_MAIN_HANDLED
     ESP_BMS_FEATURE_DASHBOARD_CONTROLLER=${ESP_BMS_FEATURE_DASHBOARD_CONTROLLER}
+    ESP_BMS_FEATURE_DASHBOARD_S1000RR=${ESP_BMS_FEATURE_DASHBOARD_S1000RR}
+    ESP_BMS_FEATURE_DASHBOARD_FIREBLADE=${ESP_BMS_FEATURE_DASHBOARD_FIREBLADE}
     ESP_BMS_FEATURE_AUDIO=${ESP_BMS_FEATURE_AUDIO}
     ESP_BMS_FEATURE_GPS=${ESP_BMS_FEATURE_GPS}
     ESP_BMS_FEATURE_CONTROLLER=${ESP_BMS_FEATURE_CONTROLLER}

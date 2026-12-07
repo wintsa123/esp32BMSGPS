@@ -111,9 +111,32 @@ static bool simulator_native_bms_landscape_smoke(void)
            simulator_tree_has_label(s_ui.battery_page, s_ui.bms_cycle_capacity_buf);
 }
 
+static esp_bms_boot_animation_style_t simulator_expected_native_style(const esp_bms_instrument_theme_t *theme)
+{
+    if (ESP_BMS_FEATURE_DASHBOARD_S1000RR && strcmp(theme->id, "s1000rr") == 0) {
+        return ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR;
+    }
+    if (ESP_BMS_FEATURE_DASHBOARD_FIREBLADE && strcmp(theme->id, "fireblade") == 0) {
+        return ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE;
+    }
+    return ESP_BMS_BOOT_ANIMATION_CHARGE;
+}
+
 bool esp_bms_lvgl_ui_simulator_instrument_matches(const esp_bms_instrument_theme_t *theme)
 {
     const instrument_view_t *view = &s_ui.instrument_dashboard;
+    const esp_bms_boot_animation_style_t style = simulator_expected_native_style(theme);
+    if (style != ESP_BMS_BOOT_ANIMATION_CHARGE) {
+        lv_obj_t *page = native_instrument_page(style);
+        return page && lv_obj_get_parent(page) == s_ui.gps_page &&
+               !lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN) &&
+               (!view->object || lv_obj_has_flag(view->object, LV_OBJ_FLAG_HIDDEN)) &&
+               (!s_ui.controller_page || lv_obj_has_flag(s_ui.controller_page, LV_OBJ_FLAG_HIDDEN));
+    }
+    if (native_instrument_page(ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR) ||
+        native_instrument_page(ESP_BMS_BOOT_ANIMATION_GAUGE_HONDA_FIREBLADE)) {
+        return false;
+    }
     if (!instrument_theme_available(theme) && ESP_BMS_FEATURE_DASHBOARD_CONTROLLER) {
         return s_ui.controller_page && !lv_obj_has_flag(s_ui.controller_page, LV_OBJ_FLAG_HIDDEN) &&
                (!view->object || lv_obj_has_flag(view->object, LV_OBJ_FLAG_HIDDEN));
@@ -128,13 +151,54 @@ bool esp_bms_lvgl_ui_simulator_instrument_matches(const esp_bms_instrument_theme
              view->theme.warning_rgb == theme->warning_rgb));
 }
 
-bool esp_bms_lvgl_ui_simulator_boot_matches(uint8_t layout, uint8_t progress_percent)
+bool esp_bms_lvgl_ui_simulator_boot_matches(const esp_bms_instrument_theme_t *theme,
+                                           uint8_t progress_percent)
 {
     if (!s_ui.boot_active || !s_ui.boot_overlay) {
         return false;
     }
     const instrument_view_t *view = &s_ui.boot_instrument;
-    if (layout == ESP_BMS_INSTRUMENT_LAYOUT_DEFAULT) {
+    const esp_bms_boot_animation_style_t style = simulator_expected_native_style(theme);
+    if (s_ui.boot_native_style != style) {
+        return false;
+    }
+    if (style != ESP_BMS_BOOT_ANIMATION_CHARGE) {
+        const bool bmw = style == ESP_BMS_BOOT_ANIMATION_GAUGE_S1000RR;
+        const bool intro = progress_percent < 40U;
+        const bool show_rr = bmw && intro && progress_percent >= 32U;
+        lv_obj_t *page = native_instrument_page(style);
+        if (view->object || !s_ui.boot_brand_mark || (s_ui.boot_rr_mark != NULL) != bmw ||
+            lv_obj_has_flag(s_ui.boot_brand_mark, LV_OBJ_FLAG_HIDDEN) != (!intro || show_rr) ||
+            (bmw && lv_obj_has_flag(s_ui.boot_rr_mark, LV_OBJ_FLAG_HIDDEN) == show_rr)) {
+            return false;
+        }
+        if (intro) {
+            return !page || lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (!page || lv_obj_get_parent(page) != s_ui.boot_overlay ||
+            lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN)) {
+            return false;
+        }
+        const uint32_t sweep = ((uint32_t)(progress_percent - 40U) * 100U) / 60U;
+        const uint32_t phase = sweep <= 50U ? sweep * 2U : (100U - sweep) * 2U;
+        const uint32_t maximum = s_ui.boot_speed_unit == ESP_BMS_SPEED_UNIT_MPH ? 1200U : 1800U;
+        lv_obj_t *label = NULL;
+#if ESP_BMS_FEATURE_DASHBOARD_S1000RR
+        if (bmw) {
+            label = s_ui.speed;
+        }
+#endif
+#if ESP_BMS_FEATURE_DASHBOARD_FIREBLADE
+        if (!bmw) {
+            label = s_ui.fireblade_speed;
+        }
+#endif
+        char speed[8];
+        snprintf(speed, sizeof(speed), "%u", (unsigned)((maximum * phase / 100U + 5U) / 10U));
+        return label && strcmp(lv_label_get_text(label), speed) == 0;
+    }
+    if (theme->layout != ESP_BMS_INSTRUMENT_LAYOUT_ARC &&
+        theme->layout != ESP_BMS_INSTRUMENT_LAYOUT_BAR) {
         char progress[6];
         snprintf(progress, sizeof(progress), "%u%%", (unsigned)progress_percent);
         return !view->object && s_ui.boot_progress &&
@@ -143,7 +207,7 @@ bool esp_bms_lvgl_ui_simulator_boot_matches(uint8_t layout, uint8_t progress_per
     const uint32_t maximum = s_ui.boot_speed_unit == ESP_BMS_SPEED_UNIT_MPH ? 1200U : 1800U;
     const uint32_t phase = progress_percent <= 50U ? progress_percent * 2U :
                                                        (100U - progress_percent) * 2U;
-    return view->object && view->sweep && view->theme.layout == layout &&
+    return view->object && view->sweep && view->theme.layout == theme->layout &&
            view->speed_deci == (int32_t)(maximum * phase / 100U);
 }
 
