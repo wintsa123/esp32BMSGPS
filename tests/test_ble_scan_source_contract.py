@@ -45,7 +45,7 @@ class BleScanSourceContractTest(unittest.TestCase):
         self.assertNotIn("name_has_chinese", body)
         self.assertRegex(
             body,
-            r"if \(RUNTIME_FLAG\(runtime, BMS_SCAN_ACTIVE\)\)\s*\{\s*"
+            r"if \(RUNTIME_FLAG\(runtime, BMS_SCAN_ACTIVE\) && \(!xiaoha \|\| soc_received\)\)\s*\{\s*"
             r"esp_bms_idf_runtime_bms_scan_store_candidate\(runtime,\s*mac,\s*"
             r"has_name \? name : NULL,\s*rssi\);",
         )

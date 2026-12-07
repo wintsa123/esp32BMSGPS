@@ -408,7 +408,7 @@
       <p class="section-note" data-i18n="bmsPurpose">选择保护板类型，再扫描或填入蓝牙 MAC 绑定。</p>
       <form id="bms-form">
         <div class="grid">
-          <label><span data-i18n="bmsType">保护板类型</span><select name="bms_type"><option value="ant" data-i18n="antBms">蚂蚁 ANT</option><option value="jk" data-i18n="jkBms">极空 JK</option><option value="jbd" data-i18n="jbdBms">嘉佰达 JBD</option><option value="daly" data-i18n="dalyBms">达锂 Daly</option><option value="yanyang" data-i18n="yanyangBms">彦阳 BMS</option><option value="bluebabe" data-i18n="bluebabeBms">蓝宝电量模块</option><option value="mingtang" data-i18n="mingtangBms">明唐保护板</option><option value="em02" data-i18n="em02Bms">鹿行 EM02</option></select></label>
+          <label><span data-i18n="bmsType">保护板类型</span><select name="bms_type"><option value="ant" data-i18n="antBms">蚂蚁 ANT</option><option value="jk" data-i18n="jkBms">极空 JK</option><option value="jbd" data-i18n="jbdBms">嘉佰达 JBD</option><option value="daly" data-i18n="dalyBms">达锂 Daly</option><option value="yanyang" data-i18n="yanyangBms">彦阳 BMS</option><option value="bluebabe" data-i18n="bluebabeBms">蓝宝电量模块</option><option value="mingtang" data-i18n="mingtangBms">明唐保护板</option><option value="em02" data-i18n="em02Bms">鹿行 EM02</option><option value="dl" data-i18n="dlBms">电岭 DL-BMS</option><option value="xiaoha" data-i18n="xiaohaBms">小哈 HBB 广播</option></select></label>
           <label><span data-i18n="antChannel">ANT 通道</span><select name="ant_channel"><option value="0" data-i18n="antDefault">默认 FFE1</option><option value="1" data-i18n="antChannelA">通道 A（蓝牙屏接口）</option><option value="2" data-i18n="antChannelB">通道 B（充电器接口）</option></select></label>
           <p class="hint" data-i18n="antChannelWarning">仅 ANT 生效。A/B 会占用相应外设接口，请确认该接口未被使用；默认通道不会自动切换。</p>
           <label><span data-i18n="bluebabeCode">蓝宝配对码</span><input name="bluebabe_code" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="6" pattern="[0-9]{6}" placeholder="******"></label>
@@ -504,6 +504,8 @@
         bluebabeBms: "蓝宝电量模块",
         mingtangBms: "明唐保护板",
         em02Bms: "鹿行 EM02",
+        dlBms: "电岭 DL-BMS",
+        xiaohaBms: "小哈 HBB 广播",
         antChannel: "ANT 通道",
         antDefault: "默认 FFE1",
         antChannelA: "通道 A（蓝牙屏接口）",
@@ -598,6 +600,8 @@
         ctrlAuto: "Auto detect",
         bluebabeBms: "Bluebabe meter",
         em02Bms: "Luxing EM02",
+        dlBms: "Dianling DL-BMS",
+        xiaohaBms: "Xiaoha HBB broadcast",
         antChannel: "ANT channel",
         antDefault: "Default FFE1",
         antChannelA: "Channel A (Bluetooth display)",
@@ -1222,7 +1226,7 @@
         updateSpeedSourceHint(config);
         bms.bms_mac.value = config.bms_mac ?? "";
         const bmsType = config.bms_type ?? "ant";
-        bms.bms_type.value = ["ant", "jk", "jbd", "daly", "yanyang", "bluebabe", "mingtang", "em02"].includes(bmsType) ? bmsType : "ant";
+        bms.bms_type.value = ["ant", "jk", "jbd", "daly", "yanyang", "bluebabe", "mingtang", "em02", "dl", "xiaoha"].includes(bmsType) ? bmsType : "ant";
         bms.ant_channel.value = String(config.ant_channel ?? 0);
         bms.bluebabe_code.value = "";
         bms.bluebabe_code.placeholder = config.bluebabe_code_saved ? "******" : "______";

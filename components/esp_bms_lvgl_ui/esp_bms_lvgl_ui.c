@@ -1142,6 +1142,8 @@ const char *const SETTINGS_BMS_TYPE_LABELS[SETTINGS_BMS_TYPE_COUNT] = {
     "蓝宝电量模块",
     "明唐保护板",
     "鹿行 EM02",
+    "电岭 DL-BMS",
+    "小哈 HBB 广播",
 };
 
 const char *const SETTINGS_BMS_TYPE_LABELS_EN[SETTINGS_BMS_TYPE_COUNT] = {
@@ -1153,6 +1155,8 @@ const char *const SETTINGS_BMS_TYPE_LABELS_EN[SETTINGS_BMS_TYPE_COUNT] = {
     "Bluebabe meter",
     "Mingtang BMS",
     "Luxing EM02",
+    "Dianling DL-BMS",
+    "Xiaoha HBB broadcast",
 };
 
 const esp_bms_lvgl_action_t SETTINGS_BMS_TYPE_ACTIONS[SETTINGS_BMS_TYPE_COUNT] = {
@@ -1164,6 +1168,8 @@ const esp_bms_lvgl_action_t SETTINGS_BMS_TYPE_ACTIONS[SETTINGS_BMS_TYPE_COUNT] =
     ESP_BMS_LVGL_ACTION_SELECT_BMS_BLUEBABE,
     ESP_BMS_LVGL_ACTION_SELECT_BMS_MINGTANG,
     ESP_BMS_LVGL_ACTION_SELECT_BMS_EM02,
+    ESP_BMS_LVGL_ACTION_SELECT_BMS_DL,
+    ESP_BMS_LVGL_ACTION_SELECT_BMS_XIAOHA,
 };
 
 /* 控制器型号：顺序与 esp_bms_ctrl_type_t 对齐（0=AUTO，其后与注册表一致）。 */

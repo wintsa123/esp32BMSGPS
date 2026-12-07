@@ -26,15 +26,15 @@ STUBS = r'''
 enum { ESP_BMS_IDF_BMS_TYPE_ANT, ESP_BMS_IDF_BMS_TYPE_JK, ESP_BMS_IDF_BMS_TYPE_JBD,
        ESP_BMS_IDF_BMS_TYPE_DALY, ESP_BMS_IDF_BMS_TYPE_YANYANG,
        ESP_BMS_IDF_BMS_TYPE_BLUEBABE, ESP_BMS_IDF_BMS_TYPE_MINGTANG,
-       ESP_BMS_IDF_BMS_TYPE_EM02 };
-enum { BMS_SNAPSHOT_DIRTY, BMS_DEVICE_INFO_KNOWN };
+       ESP_BMS_IDF_BMS_TYPE_EM02, ESP_BMS_IDF_BMS_TYPE_DL, ESP_BMS_IDF_BMS_TYPE_XIAOHA };
+enum { BMS_SNAPSHOT_DIRTY, BMS_DEVICE_INFO_KNOWN, SETUP_AP_STARTED };
 enum { ANT_BLE_PROTOCOL_PROBE_OLD, ANT_BLE_PROTOCOL_OLD, ANT_BLE_PROTOCOL_NEW };
 typedef struct {
     esp_bms_dashboard_snapshot_t snapshot;
     int64_t bms_telemetry_last_us;
     struct { bool anchor_valid; } trip_efficiency;
     uint8_t bms_type;
-    bool runtime_flags[2];
+    bool runtime_flags[3];
     uint8_t bms_frame[ESP_BMS_EM02_STREAM_CAPACITY];
     uint16_t bms_frame_len;
     uint8_t bms_poll_index;
@@ -55,6 +55,10 @@ static bool esp_bms_idf_runtime_record_bms_sample(esp_bms_idf_runtime_t *r,const
 {(void)r;(void)s;return true;}
 #define pdMS_TO_TICKS(x) (x)
 #define pdTRUE 1
+#define portMAX_DELAY 0
+static void *s_dl_lock;
+static void *bms_callback_arg(esp_bms_idf_runtime_t *r) {return r;}
+static esp_bms_idf_runtime_t *bms_callback_runtime(void *arg) {return arg;}
 static int xSemaphoreTake(void *lock,int timeout) {(void)lock;(void)timeout;return 0;}
 static void xSemaphoreGive(void *lock) {(void)lock;}
 static bool runtime_bms_supports_capacity_estimate(uint8_t type) {(void)type;return false;}
@@ -71,6 +75,7 @@ static int esp_app_get_elf_sha256(char *out,size_t len) {snprintf(out,len,"abcde
 #define esp_bms_mingtang_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
 #define esp_bms_daly_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
 #define esp_bms_ant_protocol_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
+#define esp_bms_dl_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
 '''
 
 CASES = r'''
@@ -229,6 +234,8 @@ class BmsTelemetryProjectionTest(unittest.TestCase):
         if not compiler:
             self.skipTest("需要 gcc 或 clang 执行 C 投影")
         signatures = {
+            "bms_is_dl": "static bool bms_is_dl(const esp_bms_idf_runtime_t *runtime)",
+            "bms_is_xiaoha": "static bool bms_is_xiaoha(const esp_bms_idf_runtime_t *runtime)",
             "bms_set_info": "static void bms_set_info(esp_bms_idf_runtime_t *runtime,const char *text)",
             "bms_append_code": "static void bms_append_code(char codes[][ESP_BMS_BMS_CODE_TEXT_LEN],uint8_t *count,char prefix,uint8_t bit)",
             "bms_apply_fault_masks": "static void bms_apply_fault_masks(esp_bms_dashboard_snapshot_t *snapshot,uint64_t protection_mask,uint64_t warning_mask)",
@@ -250,6 +257,7 @@ class BmsTelemetryProjectionTest(unittest.TestCase):
             "runtime_json_write_bms_codes": "static bool runtime_json_write_bms_codes(char *out,size_t out_len,const char codes[][ESP_BMS_BMS_CODE_TEXT_LEN],uint8_t count)",
             "runtime_json_write_bms_temperatures": "static bool runtime_json_write_bms_temperatures(char *out,size_t out_len,const esp_bms_dashboard_snapshot_t *snapshot)",
             "runtime_json_write_ant_diagnostics": "static bool runtime_json_write_ant_diagnostics(char *out,size_t out_len,const esp_bms_ant_snapshot_diagnostics_t *diag)",
+            "runtime_gps_status_json": "static bool runtime_gps_status_json(const esp_bms_dashboard_snapshot_t *snapshot,char *json,size_t json_len)",
             "runtime_status_json": "static bool runtime_status_json(esp_bms_idf_runtime_t *runtime,char *json,size_t json_len)",
         }
         functions = "\n".join(signature + function_body(path, name)

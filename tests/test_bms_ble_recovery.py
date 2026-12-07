@@ -26,7 +26,8 @@ enum { BMS_BLE_PHASE_IDLE, BMS_BLE_PHASE_SCANNING, BMS_BLE_PHASE_CONNECTING,
        BMS_BLE_PHASE_ONLINE, BMS_BLE_PHASE_BACKOFF };
 enum { ESP_BMS_IDF_BMS_TYPE_ANT, ESP_BMS_IDF_BMS_TYPE_JK, ESP_BMS_IDF_BMS_TYPE_JBD,
        ESP_BMS_IDF_BMS_TYPE_DALY, ESP_BMS_IDF_BMS_TYPE_YANYANG,
-       ESP_BMS_IDF_BMS_TYPE_BLUEBABE, ESP_BMS_IDF_BMS_TYPE_MINGTANG, ESP_BMS_IDF_BMS_TYPE_EM02 };
+       ESP_BMS_IDF_BMS_TYPE_BLUEBABE, ESP_BMS_IDF_BMS_TYPE_MINGTANG, ESP_BMS_IDF_BMS_TYPE_EM02,
+       ESP_BMS_IDF_BMS_TYPE_DL, ESP_BMS_IDF_BMS_TYPE_XIAOHA };
 enum { BLE_GATT_CHR_F_WRITE=8, BLE_GATT_CHR_F_WRITE_NO_RSP=4,
        BLE_GATT_CHR_F_NOTIFY=16, BLE_GATT_CHR_F_INDICATE=32 };
 enum { BLE_HS_EDONE=14, BLE_HS_ENOTCONN=7, BLE_ERR_REM_USER_CONN_TERM=19,
@@ -59,6 +60,12 @@ typedef struct {
     int64_t bms_establish_deadline_us,bms_telemetry_last_us;
 } esp_bms_idf_runtime_t;
 static esp_bms_idf_runtime_t *s_bms_runtime;
+#define portMAX_DELAY 0
+static void *s_dl_lock;
+static int s_dl_session;
+static void xSemaphoreTake(void *lock,int timeout) {(void)lock;(void)timeout;}
+static void xSemaphoreGive(void *lock) {(void)lock;}
+static void esp_bms_dl_reset(int *session) {*session=0;}
 static int64_t now_us=1000000;
 static int64_t esp_timer_get_time(void) {return now_us;}
 static unsigned clear_count,terminate_count,cancel_count,ack_count,no_rsp_count,poll_count,scan_count,gap_count;
@@ -66,7 +73,7 @@ static uint16_t terminated_handle,descriptor_end;
 static int terminate_rc,write_rc;
 static void *pending_arg;
 static int (*pending_cb)(uint16_t,const struct ble_gatt_error*,struct ble_gatt_attr*,void*);
-static void bms_clear_telemetry(esp_bms_idf_runtime_t *r) {(void)r;clear_count++;}
+static void bms_clear_telemetry(esp_bms_idf_runtime_t *r) {r->bms_telemetry_last_us=0;clear_count++;}
 static void bms_set_info(esp_bms_idf_runtime_t *r,const char *s) {(void)r;(void)s;}
 static bool bms_is_em02(const esp_bms_idf_runtime_t *r) {return r->bms_type==ESP_BMS_IDF_BMS_TYPE_EM02;}
 static bool bms_is_jk(const esp_bms_idf_runtime_t *r) {return r->bms_type==ESP_BMS_IDF_BMS_TYPE_JK;}
@@ -205,7 +212,7 @@ class BmsBleRecoveryTest(unittest.TestCase):
         if not compiler:
             self.skipTest("gcc or clang is required")
         source = SOURCE.read_text()
-        names = ["bms_advance_session", "bms_callback_arg", "bms_callback_runtime",
+        names = ["bms_is_dl", "bms_is_xiaoha", "bms_advance_session", "bms_callback_arg", "bms_callback_runtime",
                  "bms_reset_connection_state", "bms_fail_connection", "bms_write_cb",
                  "bms_write_frame", "bms_subscribe", "bms_dsc_cb",
                  "bms_start_descriptor_discovery", "bms_select_characteristic",

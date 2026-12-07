@@ -16,6 +16,8 @@
 #include "lvgl.h"
 #include "companion_frame.h"
 
+enum { SIM_BMS_TYPE_DL = 8, SIM_BMS_TYPE_XIAOHA = 9 };
+
 typedef enum {
     HOST_COMMAND_NONE = 0,
     HOST_COMMAND_SPEED_UP,
@@ -512,12 +514,21 @@ static bool apply_action_event(host_app_t *app, const esp_bms_lvgl_action_event_
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_YANYANG:
         snapshot->bms_type = (uint8_t)(event->action - ESP_BMS_LVGL_ACTION_SELECT_BMS_ANT);
         return true;
+    case ESP_BMS_LVGL_ACTION_SELECT_BMS_DL:
+        snapshot->bms_type = SIM_BMS_TYPE_DL;
+        return true;
+    case ESP_BMS_LVGL_ACTION_SELECT_BMS_XIAOHA:
+        snapshot->bms_type = SIM_BMS_TYPE_XIAOHA;
+        return true;
     case ESP_BMS_LVGL_ACTION_START_BMS_BIND:
         if (!app->host_ble) {
             return false;
         }
         if (esp_bms_lvgl_action_event_flag_get(
                 event, ESP_BMS_LVGL_ACTION_EVENT_FLAG_BMS_MAC_VALID)) {
+            if (snapshot->bms_type == SIM_BMS_TYPE_DL || snapshot->bms_type == SIM_BMS_TYPE_XIAOHA) {
+                return false;
+            }
             return esp_bms_host_ble_client_connect(app->host_ble,
                                                    ESP_BMS_HOST_BLE_SOURCE_BMS,
                                                    snapshot->bms_type,

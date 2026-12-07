@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
+#include "host/ble_att.h"
 #include "host/ble_hs.h"
 #include "host/ble_hs_adv.h"
 #include "host/ble_hs_id.h"
@@ -19,11 +20,13 @@
 #include "protocols/ant/esp_bms_ant_protocol.h"
 #include "protocols/bluebabe/esp_bms_bluebabe_protocol.h"
 #include "protocols/daly/esp_bms_daly_protocol.h"
+#include "protocols/dl/esp_bms_dl_protocol.h"
 #include "protocols/em02/esp_bms_em02_protocol.h"
 #include "protocols/esp_bms_bms_protocol.h"
 #include "protocols/jbd/esp_bms_jbd_protocol.h"
 #include "protocols/jk/esp_bms_jk_protocol.h"
 #include "protocols/mingtang/esp_bms_mingtang_protocol.h"
+#include "protocols/xiaoha/esp_bms_xiaoha_protocol.h"
 #include "protocols/yanyang/esp_bms_yanyang_protocol.h"
 
 static const char *TAG = "esp_bms_bms_ble";
@@ -68,6 +71,18 @@ typedef enum {
 
 /* The runtime and protocol modules have one device owner; tokens outlive callbacks. */
 static esp_bms_idf_runtime_t *s_bms_runtime;
+static esp_bms_dl_session_t s_dl_session;
+static SemaphoreHandle_t s_dl_lock;
+
+static bool bms_is_dl(const esp_bms_idf_runtime_t *runtime)
+{
+    return runtime->bms_type == (uint8_t)ESP_BMS_IDF_BMS_TYPE_DL;
+}
+
+static bool bms_is_xiaoha(const esp_bms_idf_runtime_t *runtime)
+{
+    return runtime->bms_type == (uint8_t)ESP_BMS_IDF_BMS_TYPE_XIAOHA;
+}
 
 static void bms_advance_session(esp_bms_idf_runtime_t *runtime)
 {
@@ -300,11 +315,15 @@ static bool bms_apply_telemetry(esp_bms_idf_runtime_t *runtime,
         &runtime->snapshot,
         ESP_BMS_DASHBOARD_FLAG_BMS_ONLINE);
     const uint32_t fields = telemetry->partial ? telemetry->present_fields : UINT32_MAX;
-    const bool live = (fields & ESP_BMS_BMS_FIELD_PACK_VOLTAGE) != 0U;
+    const bool live = (fields & ESP_BMS_BMS_FIELD_PACK_VOLTAGE) != 0U ||
+                      (bms_is_xiaoha(runtime) && (fields & ESP_BMS_BMS_FIELD_SOC) != 0U);
+    const bool dl_reading = bms_is_dl(runtime);
 #define BMS_APPLY_FIELD(field, flag, member) \
     if ((fields & ESP_BMS_BMS_FIELD_##field) != 0U) { \
         runtime->snapshot.member = telemetry->member; \
         RUNTIME_SET_SNAPSHOT_FLAG(runtime, flag, true); \
+    } else if (dl_reading) { \
+        RUNTIME_SET_SNAPSHOT_FLAG(runtime, flag, false); \
     }
     BMS_APPLY_FIELD(PACK_VOLTAGE, PACK_VOLTAGE_VALID, pack_voltage_mv);
     BMS_APPLY_FIELD(CURRENT, CURRENT_VALID, current_deci_amps);
@@ -326,11 +345,13 @@ static bool bms_apply_telemetry(esp_bms_idf_runtime_t *runtime,
                telemetry->temperatures_celsius,
                sizeof(runtime->snapshot.bms_temperature_celsius));
     }
+    if (!telemetry->partial || dl_reading) {
+        runtime->snapshot.bms_cycle_capacity_mah = telemetry->total_cycle_mah;
+        runtime->snapshot.bms_cycle_capacity_valid = telemetry->total_cycle_valid;
+    }
     if (!telemetry->partial) {
         runtime->snapshot.bms_running_time_seconds = telemetry->running_time_seconds;
         runtime->snapshot.bms_running_time_valid = telemetry->running_time_valid;
-        runtime->snapshot.bms_cycle_capacity_mah = telemetry->total_cycle_mah;
-        runtime->snapshot.bms_cycle_capacity_valid = telemetry->total_cycle_valid;
         const esp_bms_bms_ant_diagnostics_t *diag = &telemetry->ant_diagnostics;
         runtime->snapshot.bms_ant_diagnostics = (esp_bms_ant_snapshot_diagnostics_t) {
             .valid = diag->valid,
@@ -485,6 +506,15 @@ static bool bms_frame_push(esp_bms_idf_runtime_t *runtime,
         return false;
     }
     esp_bms_bms_telemetry_t telemetry = { 0 };
+    if (bms_is_dl(runtime)) {
+        void *session = bms_callback_arg(runtime);
+        xSemaphoreTake(s_dl_lock, portMAX_DELAY);
+        const bool decoded = bms_callback_runtime(session) == runtime &&
+            esp_bms_dl_feed(&s_dl_session, esp_timer_get_time(), chunk, chunk_len, &telemetry);
+        xSemaphoreGive(s_dl_lock);
+        return !decoded || bms_callback_runtime(session) != runtime ||
+               bms_apply_telemetry(runtime, &telemetry);
+    }
     if (bms_is_yanyang(runtime)) {
         size_t stream_len = runtime->bms_frame_len;
         const bool decoded = esp_bms_yanyang_feed(runtime->bms_frame,
@@ -672,6 +702,9 @@ static void bms_reset_connection_state(esp_bms_idf_runtime_t *runtime, bms_ble_p
         return;
     }
     bms_advance_session(runtime);
+    xSemaphoreTake(s_dl_lock, portMAX_DELAY);
+    esp_bms_dl_reset(&s_dl_session);
+    xSemaphoreGive(s_dl_lock);
     runtime->bms_establish_deadline_us = 0;
     runtime->bms_ble_phase = (uint8_t)phase;
     runtime->bms_conn_handle = 0xFFFFU;
@@ -792,6 +825,17 @@ static esp_err_t bms_send_poll_request(esp_bms_idf_runtime_t *runtime,
                                                    0x20, 0x58, 0xC4, 0xAA, 0x55 };
     if (!runtime || runtime->bms_ble_phase != (uint8_t)BMS_BLE_PHASE_ONLINE) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (bms_is_dl(runtime)) {
+        uint8_t request[ESP_BMS_DL_HANDSHAKE_LEN];
+        void *session = bms_callback_arg(runtime);
+        xSemaphoreTake(s_dl_lock, portMAX_DELAY);
+        const size_t length = bms_callback_runtime(session) == runtime
+            ? esp_bms_dl_request(&s_dl_session, esp_timer_get_time(), request) : 0U;
+        xSemaphoreGive(s_dl_lock);
+        runtime->bms_status_poll_elapsed_ms = 0U;
+        return length == 0U || bms_callback_runtime(session) != runtime
+                   ? ESP_OK : bms_write_frame(runtime, request, length);
     }
     if (bms_is_yanyang(runtime)) {
         uint8_t request[8] = { 0 };
@@ -1039,6 +1083,8 @@ static int bms_chr_cb(uint16_t conn_handle,
             uint16_t notify_uuid_16 = ANT_BMS_CHARACTERISTIC_UUID_16;
             if (bms_is_bluebabe(runtime) || bms_is_em02(runtime)) {
                 write_uuid_16 = 0xFFE2U;
+            } else if (bms_is_dl(runtime)) {
+                notify_uuid_16 = 0xFFE2U;
             } else if (bms_is_jbd(runtime)) {
                 write_uuid_16 = 0xFF02U;
                 notify_uuid_16 = 0xFF01U;
@@ -1287,6 +1333,22 @@ static void bms_handle_notification(esp_bms_idf_runtime_t *runtime,
     }
 }
 
+static int bms_dl_mtu_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                         uint16_t mtu, void *arg)
+{
+    esp_bms_idf_runtime_t *runtime = bms_callback_runtime(arg);
+    if (!runtime || conn_handle != runtime->bms_conn_handle ||
+        runtime->bms_ble_phase != (uint8_t)BMS_BLE_PHASE_DISCOVERING_SERVICE) {
+        return 0;
+    }
+    if (!error || error->status != 0 || mtu < ESP_BMS_DL_HANDSHAKE_LEN + 3U) {
+        bms_fail_connection(runtime, "BMS DL MTU");
+    } else if (bms_start_service_discovery(runtime) != ESP_OK) {
+        bms_fail_connection(runtime, "BMS SVC");
+    }
+    return 0;
+}
+
 static int bms_gap_event(struct ble_gap_event *event, void *arg)
 {
     static uint8_t debug_report_count;
@@ -1339,7 +1401,11 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
                                      ESP_LOG_INFO);
             debug_report_count++;
         }
-        if (RUNTIME_FLAG(runtime, BMS_SCAN_ACTIVE)) {
+        const bool xiaoha = bms_is_xiaoha(runtime);
+        uint16_t soc;
+        const bool soc_received = xiaoha && has_name && esp_bms_xiaoha_advertised_soc(
+            name_field->value, (size_t)name_field->length - 1U, &soc);
+        if (RUNTIME_FLAG(runtime, BMS_SCAN_ACTIVE) && (!xiaoha || soc_received)) {
             esp_bms_idf_runtime_bms_scan_store_candidate(runtime,
                                                          mac,
                                                          has_name ? name : NULL,
@@ -1347,6 +1413,17 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
         }
         if (RUNTIME_FLAG(runtime, BMS_BIND_ACTIVE) && runtime->bms_bound_mac[0] != '\0' &&
             strcmp(mac, runtime->bms_bound_mac) == 0) {
+            if (xiaoha) {
+                if (soc_received) {
+                    const esp_bms_bms_telemetry_t telemetry = {
+                        .partial = true,
+                        .present_fields = ESP_BMS_BMS_FIELD_SOC,
+                        .soc_percent = soc,
+                    };
+                    (void)bms_apply_telemetry(runtime, &telemetry);
+                }
+                return 0;
+            }
             const esp_err_t ret = bms_connect_to_disc(runtime, &event->disc, mac);
             if (ret != ESP_OK) {
                 bms_set_info(runtime, "BMS CONN ERR");
@@ -1374,7 +1451,12 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
             RUNTIME_SET_FLAG(runtime, BMS_SCAN_ACTIVE, false);
             runtime->bms_ble_phase = (uint8_t)BMS_BLE_PHASE_DISCOVERING_SERVICE;
             bms_set_info(runtime, "BMS DISC");
-            if (bms_start_service_discovery(runtime) != ESP_OK) {
+            if (bms_is_dl(runtime) && ble_att_mtu(event->connect.conn_handle) < ESP_BMS_DL_HANDSHAKE_LEN + 3U) {
+                if (ble_gattc_exchange_mtu(event->connect.conn_handle, bms_dl_mtu_cb,
+                                            bms_callback_arg(runtime)) != 0) {
+                    bms_fail_connection(runtime, "BMS DL MTU");
+                }
+            } else if (bms_start_service_discovery(runtime) != ESP_OK) {
                 bms_fail_connection(runtime, "BMS SVC");
             }
         } else {
@@ -1421,7 +1503,9 @@ static int bms_gap_event(struct ble_gap_event *event, void *arg)
             runtime->bms_status_poll_elapsed_ms = 0U;
             RUNTIME_SET_FLAG(runtime, BMS_SCAN_ACTIVE, false);
             RUNTIME_SET_FLAG(runtime, BMS_SCAN_SNAPSHOT_DIRTY, true);
-            bms_set_info(runtime, "BMS DONE");
+            if (!bms_is_xiaoha(runtime) || runtime->bms_telemetry_last_us == 0) {
+                bms_set_info(runtime, "BMS DONE");
+            }
         }
         if (RUNTIME_FLAG(runtime, CONTROLLER_SCAN_REQUESTED)) {
             const esp_err_t ret = esp_bms_idf_runtime_start_controller_scan(runtime);
@@ -1495,7 +1579,9 @@ static esp_err_t bms_start_scan(esp_bms_idf_runtime_t *runtime)
     RUNTIME_SET_FLAG(runtime, BMS_SCAN_REQUESTED, false);
     RUNTIME_SET_FLAG(runtime, BMS_SCAN_ACTIVE, true);
     runtime->bms_ble_phase = (uint8_t)BMS_BLE_PHASE_SCANNING;
-    bms_set_info(runtime, "BMS SCAN");
+    if (!bms_is_xiaoha(runtime) || runtime->bms_telemetry_last_us == 0) {
+        bms_set_info(runtime, "BMS SCAN");
+    }
     ESP_LOGI(TAG, "BLE scan started: duration_ms=%u", (unsigned)BMS_SCAN_DURATION_MS);
     return ESP_OK;
 }
@@ -1619,6 +1705,18 @@ static bool bms_tick(esp_bms_idf_runtime_t *runtime, uint32_t elapsed_ms)
         RUNTIME_SET_FLAG(runtime, BMS_SCAN_SNAPSHOT_DIRTY, false);
         changed = esp_bms_idf_runtime_bms_scan_project_snapshot(runtime) || changed;
     }
+    if (bms_is_xiaoha(runtime) && runtime->bms_telemetry_last_us > 0 &&
+        esp_timer_get_time() - runtime->bms_telemetry_last_us >= (int64_t)BMS_HEARTBEAT_TIMEOUT_MS * 1000) {
+        bms_clear_telemetry(runtime);
+        changed = true;
+    }
+    if (bms_is_xiaoha(runtime) && runtime->bms_ble_phase == (uint8_t)BMS_BLE_PHASE_SCANNING &&
+        !ble_gap_disc_active()) {
+        runtime->bms_ble_phase = (uint8_t)BMS_BLE_PHASE_BACKOFF;
+        runtime->bms_status_poll_elapsed_ms = 0U;
+        RUNTIME_SET_FLAG(runtime, BMS_SCAN_ACTIVE, false);
+        changed = true;
+    }
     if (runtime->bms_ble_phase >= (uint8_t)BMS_BLE_PHASE_CONNECTING &&
         runtime->bms_ble_phase <= (uint8_t)BMS_BLE_PHASE_SUBSCRIBING &&
         runtime->bms_establish_deadline_us > 0 &&
@@ -1657,7 +1755,9 @@ static bool bms_tick(esp_bms_idf_runtime_t *runtime, uint32_t elapsed_ms)
                 if (ble_gap_terminate(runtime->bms_conn_handle, BLE_ERR_REM_USER_CONN_TERM) == BLE_HS_ENOTCONN) {
                     bms_reset_connection_state(runtime, BMS_BLE_PHASE_BACKOFF);
                 }
-            } else if (RUNTIME_FLAG(runtime, BMS_BIND_ACTIVE)) {
+            } else if (RUNTIME_FLAG(runtime, BMS_BIND_ACTIVE) &&
+                       (!bms_is_xiaoha(runtime) || (!ble_gap_disc_active() &&
+                        !RUNTIME_FLAG(runtime, CONTROLLER_SCAN_REQUESTED)))) {
                 (void)bms_start_scan(runtime);
             }
             changed = true;
@@ -1682,6 +1782,12 @@ esp_err_t esp_bms_bms_ble_init(esp_bms_idf_runtime_t *runtime)
     }
     if (s_bms_runtime && s_bms_runtime != runtime) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_dl_lock) {
+        s_dl_lock = xSemaphoreCreateMutex();
+        if (!s_dl_lock) {
+            return ESP_ERR_NO_MEM;
+        }
     }
     s_bms_runtime = runtime;
     bms_advance_session(runtime);
