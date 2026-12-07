@@ -67,10 +67,10 @@ jobs:
           git -C dashboard-release rev-parse HEAD
           mkdir dashboard-dist
           git -c core.autocrlf=false -C dashboard-release archive HEAD | tar -x --exclude=.publication.json -C dashboard-dist
-          if [[ -f dashboard-dist/apk/v2/latest.json ]]; then
-            cp dashboard-dist/apk/v2/latest.json android-release-baseline.json
+          if [[ -f dashboard-dist/apk/latest.json ]]; then
+            cp dashboard-dist/apk/latest.json android-release-baseline.json
           else
-            printf '%s\n' '{"versionCode":16}' > android-release-baseline.json
+            printf '%s\n' '{"versionCode":20}' > android-release-baseline.json
           fi
           gradle --no-daemon -p android-cast :app:testDebugUnitTest :app:assembleRelease \
             -PdashboardDist="$GITHUB_WORKSPACE/dashboard-dist"
@@ -83,7 +83,7 @@ jobs:
           from pathlib import Path
 
           metadata = json.loads(Path('android-cast/app/build/outputs/apk/release/output-metadata.json').read_text())
-          assert metadata['applicationId'] == 'com.fuckingbms.cast.v2'
+          assert metadata['applicationId'] == 'com.fuckingbms.cast'
           entry, = metadata['elements']
           version_name = entry['versionName']
           version_code = int(entry['versionCode'])
@@ -150,7 +150,7 @@ jobs:
     env:
       TAG: ${{ needs.build.outputs.release_tag }}
       RELEASE_TAG_TRIGGER: ${{ github.ref_type == 'tag' }}
-      EXPECTED_CERT: 3a50bbafda188f7ff10afcf132f532c558e2a4af7b38443dfb18d73c22bcd1e9
+      EXPECTED_CERT: 37434561c3217e5ff43ae6a705dd17679cbd8918a3795dc05d41229ae369d05e
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -172,7 +172,7 @@ jobs:
           from pathlib import Path
 
           metadata = json.loads(Path('build-input/android-cast/app/build/outputs/apk/release/output-metadata.json').read_text())
-          assert metadata['applicationId'] == 'com.fuckingbms.cast.v2'
+          assert metadata['applicationId'] == 'com.fuckingbms.cast'
           entry, = metadata['elements']
           assert entry['outputFile'] == 'app-release-unsigned.apk'
           assert 'android-v' + entry['versionName'] == os.environ['TAG'], 'APK and tag versions differ'
@@ -230,7 +230,7 @@ jobs:
           manifest = {
               'versionCode': code,
               'versionName': os.environ['TAG'].removeprefix('android-v'),
-              'url': f'/apk/v2/two-wheel-control-{code}.apk',
+              'url': f'/apk/two-wheel-control-{code}.apk',
               'size': apk.stat().st_size,
               'sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
           }
@@ -254,7 +254,7 @@ jobs:
           [[ "$certs" == "$EXPECTED_CERT" ]] || { echo 'APK certificate differs from the distributed app'; exit 1; }
           "$tools/aapt2" dump badging "$apk" > badging.txt
           version=${TAG#android-v}
-          grep -Fq "package: name='com.fuckingbms.cast.v2' versionCode='$VERSION_CODE' versionName='$version'" badging.txt
+          grep -Fq "package: name='com.fuckingbms.cast' versionCode='$VERSION_CODE' versionName='$version'" badging.txt
           python3 - <<'PY'
           import hashlib, json, os
           from pathlib import Path
@@ -264,7 +264,7 @@ jobs:
           manifest = json.loads(Path('release/apk-latest.json').read_text())
           assert manifest['versionCode'] == code
           assert manifest['versionName'] == os.environ['TAG'].removeprefix('android-v')
-          assert manifest['url'] == f'/apk/v2/two-wheel-control-{code}.apk'
+          assert manifest['url'] == f'/apk/two-wheel-control-{code}.apk'
           assert manifest['size'] == apk.stat().st_size
           assert manifest['sha256'] == hashlib.sha256(apk.read_bytes()).hexdigest()
           PY

@@ -8,14 +8,14 @@ import org.junit.Test
 class UpdateApiTest {
     @Test fun bothSourcesKeepTheirDownloadPrefixAndFailuresAreNotLatest() {
         val requested = mutableListOf<String>()
-        val body = """{"versionCode":17,"versionName":"0.4.13","url":"/apk/v2/two-wheel-control-17.apk"}"""
+        val body = """{"versionCode":22,"versionName":"0.4.18","url":"/apk/two-wheel-control-22.apk"}"""
         for (source in UpdateApi.Source.entries) {
             val release = UpdateApi.checkApkUpdate(source) { url -> requested += url; body }!!
-            assertEquals(source.base + "apk/v2/latest.json", requested.last())
-            assertEquals(source.base + "apk/v2/two-wheel-control-17.apk", release.url)
+            assertEquals(source.base + "apk/latest.json", requested.last())
+            assertEquals(source.base + "apk/two-wheel-control-22.apk", release.url)
         }
         org.junit.Assert.assertThrows(java.io.IOException::class.java) {
-            UpdateApi.checkApkUpdate(UpdateApi.Source.CF) { body.replace("control-17", "control-16") }
+            UpdateApi.checkApkUpdate(UpdateApi.Source.CF) { body.replace("control-22", "control-21") }
         }
         requested.clear()
         val fallback = UpdateApi.checkApkUpdate { url ->
@@ -28,7 +28,7 @@ class UpdateApiTest {
         try { UpdateApi.checkApkUpdate { throw java.io.IOException("offline") }; throw AssertionError("network failure reported as current") }
         catch (_: java.io.IOException) { }
         for (value in listOf("javascript:x", "http://bad.test/app.apk", "https://user@bad.test/app.apk")) {
-            org.junit.Assert.assertThrows(Exception::class.java) { UpdateApi.releaseUrl(value, UpdateApi.Source.GITHUB.base + "apk/v2/latest.json") }
+            org.junit.Assert.assertThrows(Exception::class.java) { UpdateApi.releaseUrl(value, UpdateApi.Source.GITHUB.base + "apk/latest.json") }
         }
     }
 
