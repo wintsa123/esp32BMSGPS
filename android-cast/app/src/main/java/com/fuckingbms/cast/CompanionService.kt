@@ -260,8 +260,9 @@ class CompanionService : Service(), LocationListener {
             if (nav != null && position != null && ((transport != null && displaySlot == 1) || previewVisible) &&
                 (navigationFrameDirty.getAndSet(false) || now-lastFrame >= 2500) && running && generation.get() == epoch) {
                 val theme = CompanionNavigationTheme.read(prefs)
+                val zoom = prefs.getInt("navigation_zoom", 15).coerceIn(13, 17)
                 CompanionNavigationFrame.render(this@CompanionService, if (width > 0) width else 320,
-                    if (height > 0) height else 480, nav, position, theme) {
+                    if (height > 0) height else 480, nav, position, theme, zoom) {
                     navigationFrameDirty.set(true)
                     wakeSync()
                 }.let { image ->
@@ -269,7 +270,8 @@ class CompanionService : Service(), LocationListener {
                         if (previewVisible) preview=image.copy(Bitmap.Config.ARGB_8888,false)
                         if (transport != null && displaySlot == 1 && !cancelled()) {
                             CompanionFrame.send(transport, 1, image, {
-                                cancelled() || displaySlot != 1 || CompanionNavigationTheme.read(prefs) != theme
+                                cancelled() || displaySlot != 1 || CompanionNavigationTheme.read(prefs) != theme ||
+                                    prefs.getInt("navigation_zoom", 15).coerceIn(13, 17) != zoom
                             },
                                 ::pollDuringFrame, chunkBytes = chunkBytes)
                         }
@@ -365,6 +367,21 @@ class CompanionService : Service(), LocationListener {
             if (prefs.getString("last_action","") != token) {
                 check(prefs.edit().putString("last_action",token).commit())
                 when (action) {
+                    7 -> {
+                        val currentZoom = prefs.getInt("navigation_zoom", 15).coerceIn(13, 17)
+                        val nextZoom = if (currentZoom == 17) 13 else currentZoom + 1
+                        check(prefs.edit().putInt("navigation_zoom", nextZoom).commit())
+                        navigationFrameDirty.set(true)
+                    }
+                    20, 21, 22 -> {
+                        val themeId = when (action) {
+                            20 -> "google"
+                            21 -> "dragon_ball"
+                            else -> "gta"
+                        }
+                        check(prefs.edit().putString(CompanionNavigationTheme.PREF_KEY, themeId).commit())
+                        navigationFrameDirty.set(true)
+                    }
                     1, 3 -> {
                         panelSkips++
                         CompanionMusic.control(if (action == 1) "previous" else "next")

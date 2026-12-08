@@ -5,6 +5,10 @@
 #define COMPANION_PHONE_VOLUME_TTL_MS 15000U
 #define COMPANION_PHONE_VOLUME_ACTION_TIMEOUT_MS 10000U
 #define COMPANION_ACTION_SET_PHONE_VOLUME 6U
+#define COMPANION_ACTION_NAVIGATION_ZOOM 7U
+#define COMPANION_ACTION_NAVIGATION_THEME_GOOGLE 20U
+#define COMPANION_ACTION_NAVIGATION_THEME_DRAGON 21U
+#define COMPANION_ACTION_NAVIGATION_THEME_GTA 22U
 #define COMPANION_TRANSFER_TIMEOUT_MS 15000U
 #define COMPANION_MAX_IMAGE_PIXELS 153600U
 
@@ -19,6 +23,8 @@ typedef struct {
     uint16_t width, height;
     int32_t display_width, display_height;
     lv_obj_t *view;
+    lv_obj_t *theme_selector;
+    bool suppress_navigation_click;
 } companion_slot_t;
 
 typedef enum {
@@ -193,6 +199,82 @@ void esp_bms_lvgl_ui_companion_action(uint32_t *id, uint32_t *action)
     }
     *id = action_count ? actions[0].id : 0;
     *action = action_count ? actions[0].action : 0;
+}
+
+static bool companion_queue_action(uint32_t action)
+{
+    if (!esp_bms_lvgl_ui_companion_connected() || action_count == 8) return false;
+    if (++action_sequence == 0) ++action_sequence;
+    actions[action_count].id = action_sequence;
+    actions[action_count].action = action;
+    actions[action_count].time = lv_tick_get();
+    ++action_count;
+    return true;
+}
+
+static void companion_theme_selector_deleted(lv_event_t *event)
+{
+    companion_slot_t *slot = lv_event_get_user_data(event);
+    slot->theme_selector = NULL;
+}
+
+static void companion_theme_selected(lv_event_t *event)
+{
+    const uint32_t action = (uint32_t)(uintptr_t)lv_event_get_user_data(event);
+    if (companion_queue_action(action) && navigation.theme_selector) {
+        navigation.suppress_navigation_click = true;
+        lv_obj_delete(navigation.theme_selector);
+    }
+}
+
+static void companion_navigation_touch(lv_event_t *event)
+{
+    const lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_CLICKED) {
+        if (navigation.suppress_navigation_click) {
+            navigation.suppress_navigation_click = false;
+        } else if (!navigation.theme_selector) {
+            companion_queue_action(COMPANION_ACTION_NAVIGATION_ZOOM);
+        }
+        return;
+    }
+    if (code != LV_EVENT_LONG_PRESSED || navigation.theme_selector || !navigation.view) return;
+
+    const int32_t width = s_ui.width * 86 / 100;
+    const int32_t height = s_ui.height * 24 / 100;
+    lv_obj_t *selector = panel(navigation.view, (s_ui.width - width) / 2,
+                               (s_ui.height - height) / 2, width, height, COLOR_PANEL_ALT);
+    if (!selector) return;
+    navigation.theme_selector = selector;
+    lv_obj_add_flag(selector, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(selector, companion_theme_selector_deleted, LV_EVENT_DELETE, &navigation);
+    const char *names[] = {"Google", "Dragon", "GTA"};
+    const uint32_t actions_to_send[] = {
+        COMPANION_ACTION_NAVIGATION_THEME_GOOGLE,
+        COMPANION_ACTION_NAVIGATION_THEME_DRAGON,
+        COMPANION_ACTION_NAVIGATION_THEME_GTA,
+    };
+    const int32_t gap = 6;
+    const int32_t button_width = (width - 24 - gap * 2) / 3;
+    for (size_t i = 0; i < 3; ++i) {
+        lv_obj_t *button = panel(selector, 6 + (button_width + gap) * (int32_t)i,
+                                 height / 3, button_width, height / 3, COLOR_BG);
+        if (!button) {
+            lv_obj_delete(selector);
+            return;
+        }
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(button, companion_theme_selected, LV_EVENT_CLICKED,
+                            (void *)(uintptr_t)actions_to_send[i]);
+        lv_obj_t *text = label(button, 0, 0, button_width, height / 3, &lv_font_montserrat_14);
+        if (!text) {
+            lv_obj_delete(selector);
+            return;
+        }
+        lv_label_set_text_static(text, names[i]);
+        lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_text_color(text, COLOR_BOOT_CYAN, LV_PART_MAIN);
+    }
 }
 
 void companion_music_control_event(lv_event_t *event)
@@ -578,9 +660,12 @@ static void companion_refresh(lv_timer_t *timer)
     if (!nav->view) {
         nav->view = lv_image_create(s_ui.navigation_page);
         if (!nav->view) return;
-        lv_obj_remove_flag(nav->view, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(nav->view, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_flag(nav->view, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_EVENT_BUBBLE |
+                                  LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_remove_flag(nav->view, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(nav->view, companion_view_deleted, LV_EVENT_DELETE, nav);
+        lv_obj_add_event_cb(nav->view, companion_navigation_touch, LV_EVENT_CLICKED, nav);
+        lv_obj_add_event_cb(nav->view, companion_navigation_touch, LV_EVENT_LONG_PRESSED, nav);
         lv_image_set_src(nav->view, &nav->image);
         lv_image_set_inner_align(nav->view, LV_IMAGE_ALIGN_TOP_LEFT);
         lv_obj_set_size(nav->view, s_ui.width, s_ui.height);

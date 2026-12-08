@@ -35,10 +35,10 @@ internal object CompanionRidingChecks {
             val progress=nav.update(route.points.first(),5f,1000)
             check(progress.reliable && !progress.arrived && progress.remaining > 100)
             val output=File(context.filesDir,"companion-checks").apply { mkdirs() }
-            val pixel=CompanionMaps.pixel(route.points.first(),16)
+            val pixel=CompanionMaps.pixel(route.points.first(),15)
             val x=(pixel.first/256).toInt(); val y=(pixel.second/256).toInt()
             if (requireBasemap) {
-                val bytes=CompanionMaps.fetch(context,"${CompanionRiding.ORIGIN}/_NavigationTiles/16/$x/$y.png",300000)
+                val bytes=CompanionMaps.fetch(context,"${CompanionRiding.ORIGIN}/_NavigationTiles/15/$x/$y.png",300000)
                 val decoded=BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: error("Tianditu proxy did not return an image")
                 check(decoded.width == 256 && decoded.height == 256); decoded.recycle()
             }

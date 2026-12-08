@@ -21,6 +21,7 @@ internal object CompanionNavigationFrame {
         navigator: LocalNavigator,
         progress: NavProgress,
         theme: CompanionNavigationTheme = CompanionNavigationTheme.GOOGLE,
+        zoom: Int = 15,
         onTileLoaded: () -> Unit = {},
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -31,8 +32,8 @@ internal object CompanionNavigationFrame {
         val bottom = 56
         val mapBottom = height - bottom
         val mapHeight = mapBottom - top
-        val zoom = 16
-        val center = CompanionMaps.pixel(progress.position, zoom)
+        val mapZoom = zoom.coerceIn(13, 17)
+        val center = CompanionMaps.pixel(progress.position, mapZoom)
         val cx = width / 2f
         val cy = top + mapHeight * .65f
         val originX = center.first - cx
@@ -45,7 +46,7 @@ internal object CompanionNavigationFrame {
         val basemaps = linkedSetOf<String>()
         for (x in floor(originX / 256).toInt()..floor((originX + width) / 256).toInt()) {
             for (y in floor(originY / 256).toInt()..floor((originY + mapHeight) / 256).toInt()) {
-                CompanionMaps.tile(context, x, y, zoom, onTileLoaded)?.let { tile ->
+                CompanionMaps.tile(context, x, y, mapZoom, onTileLoaded)?.let { tile ->
                     basemaps.add(tile.attribution)
                     try {
                         canvas.drawBitmap(tile.bitmap, (x * 256 - originX).toFloat(), (y * 256 - originY + top).toFloat(), paint)
@@ -63,7 +64,7 @@ internal object CompanionNavigationFrame {
         val points = navigator.route.points
         val path = Path()
         points.forEachIndexed { index, point ->
-            val (pixelX, pixelY) = CompanionMaps.pixel(point, zoom)
+            val (pixelX, pixelY) = CompanionMaps.pixel(point, mapZoom)
             val x = (pixelX - originX).toFloat()
             val y = (pixelY - originY + top).toFloat()
             if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
@@ -80,15 +81,15 @@ internal object CompanionNavigationFrame {
         paint.style = Paint.Style.FILL
 
         if (theme == CompanionNavigationTheme.DRAGON_BALL) {
-            val (goalX, goalY) = CompanionMaps.pixel(points.last(), zoom)
+            val (goalX, goalY) = CompanionMaps.pixel(points.last(), mapZoom)
             paint.color = theme.panel
             canvas.drawCircle((goalX - originX).toFloat(), (goalY - originY + top).toFloat(), 9f, paint)
             paint.color = theme.accent
             canvas.drawCircle((goalX - originX).toFloat(), (goalY - originY + top).toFloat(), 6f, paint)
         }
         val segment = progress.segment.coerceIn(0, points.lastIndex - 1)
-        val (fromX, fromY) = CompanionMaps.pixel(points[segment], zoom)
-        val (toX, toY) = CompanionMaps.pixel(points[segment + 1], zoom)
+        val (fromX, fromY) = CompanionMaps.pixel(points[segment], mapZoom)
+        val (toX, toY) = CompanionMaps.pixel(points[segment + 1], mapZoom)
         val angle = Math.toDegrees(atan2(toX - fromX, fromY - toY)).toFloat()
         drawPosition(canvas, paint, theme, cx, cy, angle)
         canvas.restore()
