@@ -88,7 +88,7 @@ internal object CompanionNavigationThemeChecks {
         } finally {
             tile.recycle()
         }
-        val zoom = 16
+        val zoom = 15
         val (pixelX, pixelY) = CompanionMaps.pixel(point, zoom)
         val x = (pixelX / 256).toInt()
         val y = (pixelY / 256).toInt()
