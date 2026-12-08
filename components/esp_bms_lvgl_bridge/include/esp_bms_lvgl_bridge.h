@@ -144,6 +144,8 @@ bool esp_bms_lvgl_bridge_native_gestures_supported(void);
 bool esp_bms_lvgl_bridge_take_native_gesture(esp_bms_lvgl_native_gesture_t *gesture);
 esp_err_t esp_bms_lvgl_bridge_lock(int32_t timeout_ms);
 void esp_bms_lvgl_bridge_unlock(void);
+esp_err_t esp_bms_lvgl_bridge_capture_screen_jpeg(uint8_t **jpeg, size_t *jpeg_bytes);
+esp_err_t esp_bms_lvgl_bridge_inject_remote_touch(uint16_t x, uint16_t y, bool pressed);
 /* Caller holds the LVGL bridge lock. Cast pixels stay RGB565 big-endian. */
 esp_err_t esp_bms_lvgl_bridge_present_jpeg(uint32_t sequence,
                                            esp_bms_display_rotation_t rotation,

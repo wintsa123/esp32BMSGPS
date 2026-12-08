@@ -1,10 +1,13 @@
 package com.fuckingbms.cast
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Movie
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -12,6 +15,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.AtomicFile
 import android.view.Gravity
@@ -28,6 +32,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Proxy
@@ -105,7 +110,7 @@ internal class InstrumentMarketActivity : Activity() {
         }
         backButton = iconButton(R.drawable.ic_arrow_back_24, text("返回", "Back")) { onBackPressed() }
         header.addView(backButton, LinearLayout.LayoutParams(dp(48), dp(48)))
-        header.addView(label(text("仪表市场", "Instrument market"), 20, theme.text, true).apply {
+        header.addView(label(text("\u4e3b\u9898\u5e02\u573a", "Theme market"), 20, theme.text, true).apply {
             setPadding(dp(8), 0, 0, 0)
             isAccessibilityHeading = true
         }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -173,13 +178,17 @@ internal class InstrumentMarketActivity : Activity() {
     }
 
     private fun refreshDevice() {
-        val target = host ?: setupAccessPointHost()?.also { host = it } ?: return
+        val session = CompanionLink.session(this)
+        val target = host ?: setupAccessPointHost()?.also { host = it }
+        if (!session.connected && target == null) return
         if (loadingDevice || operation == Operation.APPLY || operation == Operation.RESTORE) return
         loadingDevice = true
         deviceError = null
         render()
         worker.execute {
-            val result = runCatching { api.active(target) }
+            val result = runCatching {
+                if (session.connected) api.active(session) else api.active(target!!)
+            }
             onPage {
                 loadingDevice = false
                 activeId = result.getOrNull()
@@ -274,18 +283,24 @@ internal class InstrumentMarketActivity : Activity() {
     }
 
     private fun apply(item: InstrumentTheme) {
-        val target = host ?: return
+        val session = CompanionLink.session(this)
+        val target = host
         if (item.sha256 !in downloaded || !canApplyTheme()) return
         changeTheme(Operation.APPLY) { sent ->
             val bytes = readPackage(item) ?: throw PackageUnavailable()
-            api.apply(target, item, bytes, sent)
+            if (session.connected) api.apply(session, item, bytes, sent)
+            else api.apply(target ?: throw IOException("No device connection"), item, bytes, sent)
         }
     }
 
     private fun restoreDefault() {
-        val target = host ?: return
+        val session = CompanionLink.session(this)
+        val target = host
         if (!canChangeTheme() || activeId == InstrumentThemeApi.DEFAULT_THEME) return
-        changeTheme(Operation.RESTORE) { sent -> api.restoreDefault(target, sent) }
+        changeTheme(Operation.RESTORE) { sent ->
+            if (session.connected) api.restoreDefault(session, sent)
+            else api.restoreDefault(target ?: throw IOException("No device connection"), sent)
+        }
     }
 
     private fun changeTheme(action: Operation, request: (() -> Unit) -> String) {
@@ -321,9 +336,10 @@ internal class InstrumentMarketActivity : Activity() {
         }
     }
 
-    private fun canChangeTheme() = host != null && activeId != null && !loadingDevice && operation == null
+    private fun canChangeTheme() = (host != null || CompanionLink.session(this).connected) &&
+        activeId != null && !loadingDevice && operation == null
 
-    private fun canApplyTheme() = host != null && operation == null
+    private fun canApplyTheme() = (host != null || CompanionLink.session(this).connected) && operation == null
 
     private fun render() {
         val active = activeId
@@ -358,21 +374,23 @@ internal class InstrumentMarketActivity : Activity() {
             }
             val cellWidth = (resources.displayMetrics.widthPixels - dp(48)) / 3
             val previewHeight = (cellWidth * 3 / 4).coerceIn(dp(78), dp(132))
+            image.isClickable = true
+            image.setOnClickListener { showPreview(item) }
             tile.addView(image, LinearLayout.LayoutParams(-1, previewHeight))
             tile.addSpaced(label(item.name(english), 15, theme.text, true).apply {
                 setLines(2)
                 ellipsize = TextUtils.TruncateAt.END
             })
             val action = when {
-                active == item.id -> button(text("???", "In use")) {}.apply {
+                active == item.id -> button(text("\u4f7f\u7528\u4e2d", "In use")) {}.apply {
                     isEnabled = false
                     background = rounded(theme.inset, 24)
                     setTextColor(theme.muted)
                 }
-                item.sha256 in downloaded -> button(text("??? ESP32", "Apply to ESP32"), true) { apply(item) }.apply {
+                item.sha256 in downloaded -> button(text("\u5e94\u7528\u5230 ESP32", "Apply to ESP32"), true) { apply(item) }.apply {
                     available(canApplyTheme())
                 }
-                else -> button(text("??", "Download"), true) { download(item) }.apply {
+                else -> button(text("\u4e0b\u8f7d", "Download"), true) { download(item) }.apply {
                     available(!loadingCatalog && operation == null)
                 }
             }
@@ -388,6 +406,45 @@ internal class InstrumentMarketActivity : Activity() {
                 setMargins(dp(4), dp(4), dp(4), dp(4))
             })
         }
+    }
+
+    private fun showPreview(item: InstrumentTheme) {
+        val dialog = Dialog(this)
+        val resource = if (item.id.contains("fireblade", ignoreCase = true))
+            R.raw.theme_fireblade else R.raw.theme_s1000rr
+        val movie = resources.openRawResource(resource).use { Movie.decodeStream(it) }
+        val preview = object : View(this) {
+            private val startedAt = SystemClock.uptimeMillis()
+
+            init {
+                setBackgroundColor(theme.page)
+                contentDescription = text("${item.name(english)} \u4eea\u8868\u9884\u89c8", "${item.name(english)} instrument preview")
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val duration = movie.duration().coerceAtLeast(1)
+                val frame = ((SystemClock.uptimeMillis() - startedAt) % duration).toInt()
+                val scale = minOf(width.toFloat() / movie.width(), height.toFloat() / movie.height())
+                val left = (width - movie.width() * scale) / 2f
+                val top = (height - movie.height() * scale) / 2f
+                canvas.save()
+                canvas.translate(left, top)
+                canvas.scale(scale, scale)
+                movie.setTime(frame)
+                movie.draw(canvas, 0f, 0f)
+                canvas.restore()
+                postInvalidateDelayed(16)
+            }
+        }
+        dialog.setContentView(preview)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(-1, -1)
+        preview.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(-1, -1)
     }
 
     private fun showMoreMenu() {

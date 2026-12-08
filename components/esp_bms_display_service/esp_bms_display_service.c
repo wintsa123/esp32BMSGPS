@@ -95,6 +95,8 @@ typedef struct {
     drag_perf_t drag_perf;
     bool cast_restore_pending;
     bool cast_active;
+    bool theme_boot_active;
+    int64_t theme_boot_started_us;
     bool ready;
     bool running;
 } display_service_t;
@@ -415,7 +417,21 @@ static esp_err_t service_process_command(const esp_bms_display_service_command_t
             return ESP_ERR_INVALID_ARG;
         }
         s_service.last_snapshot = *command->data.boot_finish.snapshot;
+        s_service.theme_boot_active = false;
         return esp_bms_lvgl_ui_boot_finish(&s_service.last_snapshot);
+    case ESP_BMS_DISPLAY_SERVICE_COMMAND_BOOT_REPLAY:
+        if (!command->data.boot_finish.snapshot) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_service.last_snapshot = *command->data.boot_finish.snapshot;
+        {
+            const esp_err_t result = esp_bms_lvgl_ui_boot_start(&s_service.last_snapshot);
+            if (result == ESP_OK) {
+                s_service.theme_boot_started_us = esp_timer_get_time();
+                s_service.theme_boot_active = true;
+            }
+            return result;
+        }
     case ESP_BMS_DISPLAY_SERVICE_COMMAND_SET_BRIGHTNESS:
         return esp_bms_lvgl_bridge_set_brightness(command->data.brightness.percent);
     case ESP_BMS_DISPLAY_SERVICE_COMMAND_SET_ROTATION:
@@ -563,6 +579,32 @@ static bool service_process_cast_transition(void)
     return true;
 }
 
+static void service_process_theme_boot(void)
+{
+    if (!s_service.theme_boot_active) {
+        return;
+    }
+
+    const uint32_t duration_ms = 2400U;
+    const int64_t elapsed_us = esp_timer_get_time() - s_service.theme_boot_started_us;
+    const uint32_t elapsed_ms = elapsed_us <= 0 ? 0U : (uint32_t)(elapsed_us / 1000);
+    if (elapsed_ms >= duration_ms) {
+        s_service.theme_boot_active = false;
+        const esp_err_t result = esp_bms_lvgl_ui_boot_finish(&s_service.last_snapshot);
+        if (result != ESP_OK) {
+            ESP_LOGW(TAG, "theme boot finish failed: %s", esp_err_to_name(result));
+        }
+        return;
+    }
+
+    const uint8_t progress = (uint8_t)((elapsed_ms * 100U) / duration_ms);
+    const esp_err_t result = esp_bms_lvgl_ui_boot_update(progress, "THEME APPLIED");
+    if (result != ESP_OK) {
+        s_service.theme_boot_active = false;
+        ESP_LOGW(TAG, "theme boot update failed: %s", esp_err_to_name(result));
+    }
+}
+
 static void service_process_snapshot(void)
 {
     snapshot_item_t item = { 0 };
@@ -705,6 +747,7 @@ static void display_service_task(void *arg)
                     drag_perf_start();
                 }
                 service_process_snapshot();
+                service_process_theme_boot();
                 service_process_actions();
                 __atomic_store_n(&s_service.stable_data_source,
                                  esp_bms_lvgl_ui_stable_data_source(),

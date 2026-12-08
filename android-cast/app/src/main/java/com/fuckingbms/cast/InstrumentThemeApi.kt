@@ -42,6 +42,27 @@ internal class InstrumentThemeApi(
 
     fun active(host: String): String = deviceRequest(host)
 
+    fun active(session: DeviceBleSession): String = parseActive(
+        session.request("GET", DEVICE_PATH, null),
+    )
+
+    fun apply(session: DeviceBleSession, theme: InstrumentTheme, bytes: ByteArray, sent: () -> Unit): String {
+        require(matchesPackage(theme, bytes)) { "Invalid theme package size or SHA-256" }
+        sent()
+        val body = JSONObject().put("package", bytes.joinToString("") { byte -> "%02x".format(byte) })
+        return parseActive(session.request("POST", DEVICE_PATH, body)).also {
+            if (it != theme.id) throw IOException("ESP32 reported a different active theme ($it)")
+        }
+    }
+
+    fun restoreDefault(session: DeviceBleSession, sent: () -> Unit): String {
+        sent()
+        val body = JSONObject().put("package", "")
+        return parseActive(session.request("POST", DEVICE_PATH, body)).also {
+            if (it != DEFAULT_THEME) throw IOException("ESP32 reported a different active theme ($it)")
+        }
+    }
+
     fun apply(host: String, theme: InstrumentTheme, bytes: ByteArray, sent: () -> Unit): String {
         require(matchesPackage(theme, bytes)) { "Invalid theme package size or SHA-256" }
         return deviceRequest(host, bytes, sent).also {
@@ -52,6 +73,12 @@ internal class InstrumentThemeApi(
     fun restoreDefault(host: String, sent: () -> Unit): String =
         deviceRequest(host, ByteArray(0), sent).also {
             if (it != DEFAULT_THEME) throw IOException("ESP32 reported a different active theme ($it)")
+        }
+
+    private fun parseActive(reply: String): String =
+        (JSONObject(reply).opt("active") as? String).let {
+            if (it == null || !THEME_ID.matches(it)) throw IOException("Invalid active theme in ESP32 response")
+            it
         }
 
     private fun fetch(url: URL, maxBytes: Int, progress: ((Int) -> Unit)? = null): ByteArray {
@@ -96,10 +123,7 @@ internal class InstrumentThemeApi(
                 throw HttpFailure(code, message?.takeIf { it.isNotBlank() } ?: detail.orEmpty())
             }
             val reply = connection.inputStream.use { it.readBounded(MAX_DEVICE_REPLY_BYTES).decodeToString() }
-            (JSONObject(reply).opt("active") as? String).let {
-                if (it == null || !THEME_ID.matches(it)) throw IOException("Invalid active theme in ESP32 response")
-                it
-            }
+            parseActive(reply)
         } finally {
             connection.disconnect()
         }

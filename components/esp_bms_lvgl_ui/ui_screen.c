@@ -36,24 +36,30 @@ int32_t page_target_scroll_x(esp_bms_lvgl_page_t page)
         }
         ++index;
     }
-#if ESP_BMS_FEATURE_CAST
-    if (page == ESP_BMS_LVGL_PAGE_CAST) {
-        return s_ui.width * index;
-    }
-    ++index;
-#endif
 #if MUSIC_PAGE_ENABLED
     if (page == ESP_BMS_LVGL_PAGE_MUSIC) {
         return s_ui.width * index;
     }
     ++index;
 #endif
-    return page == ESP_BMS_LVGL_PAGE_NAVIGATION ? s_ui.width * index : 0;
+    if (page == ESP_BMS_LVGL_PAGE_NAVIGATION) {
+        return s_ui.width * index;
+    }
+    ++index;
+#if ESP_BMS_FEATURE_CAST
+    return page == ESP_BMS_LVGL_PAGE_CAST ? s_ui.width * index : 0;
+#else
+    return 0;
+#endif
 }
 
 int32_t page_last_scroll_x(void)
 {
+#if ESP_BMS_FEATURE_CAST
+    return page_target_scroll_x(ESP_BMS_LVGL_PAGE_CAST);
+#else
     return page_target_scroll_x(ESP_BMS_LVGL_PAGE_NAVIGATION);
+#endif
 }
 
 esp_bms_lvgl_page_t page_from_scroll_x(int32_t scroll_x)
@@ -68,19 +74,21 @@ esp_bms_lvgl_page_t page_from_scroll_x(int32_t scroll_x)
         }
         --index;
     }
-#if ESP_BMS_FEATURE_CAST
-    if (index == 1) {
-        return ESP_BMS_LVGL_PAGE_CAST;
-    }
-    --index;
-#endif
 #if MUSIC_PAGE_ENABLED
     if (index == 1) {
         return ESP_BMS_LVGL_PAGE_MUSIC;
     }
     --index;
 #endif
-    return index == 1 ? ESP_BMS_LVGL_PAGE_NAVIGATION : ESP_BMS_LVGL_PAGE_BATTERY;
+    if (index == 1) {
+        return ESP_BMS_LVGL_PAGE_NAVIGATION;
+    }
+    --index;
+#if ESP_BMS_FEATURE_CAST
+    return index == 1 ? ESP_BMS_LVGL_PAGE_CAST : ESP_BMS_LVGL_PAGE_BATTERY;
+#else
+    return ESP_BMS_LVGL_PAGE_BATTERY;
+#endif
 }
 
 static const char *page_transition_title(esp_bms_lvgl_page_t page)

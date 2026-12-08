@@ -51,6 +51,8 @@
 #include "esp_lv_adapter.h"
 #include "esp_lv_adapter_input.h"
 #include "esp_jpeg_dec.h"
+#include "esp_jpeg_enc.h"
+#include "src/draw/snapshot/lv_snapshot.h"
 #include "src/draw/sw/lv_draw_sw.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -183,6 +185,9 @@ static i2c_master_bus_handle_t s_expander_i2c_bus;
 static i2c_master_dev_handle_t s_xl9555;
 static lv_display_t *s_display;
 static lv_indev_t *s_touch_indev;
+static lv_indev_t *s_remote_touch_indev;
+static lv_point_t s_remote_touch_point;
+static bool s_remote_touch_pressed;
 static gpio_num_t s_backlight_pin = GPIO_NUM_NC;
 static esp_bms_display_rotation_t s_rotation = ESP_BMS_DISPLAY_ROTATION_LANDSCAPE;
 static uint16_t s_physical_width;
@@ -2271,10 +2276,29 @@ esp_err_t esp_bms_lvgl_bridge_init(const esp_bms_lvgl_bridge_config_t *config)
     return ESP_OK;
 }
 
+static void remote_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = s_remote_touch_point;
+    data->state = s_remote_touch_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
 esp_err_t esp_bms_lvgl_bridge_start(void)
 {
     ESP_RETURN_ON_FALSE(s_initialized, ESP_ERR_INVALID_STATE, TAG, "bridge is not initialized");
-    return esp_lv_adapter_start();
+    ESP_RETURN_ON_ERROR(esp_lv_adapter_start(), TAG, "start LVGL adapter failed");
+    ESP_RETURN_ON_ERROR(esp_lv_adapter_lock(1000), TAG, "lock LVGL adapter failed");
+    if (!s_remote_touch_indev) {
+        s_remote_touch_indev = lv_indev_create();
+        if (!s_remote_touch_indev) {
+            esp_lv_adapter_unlock();
+            return ESP_ERR_NO_MEM;
+        }
+        lv_indev_set_type(s_remote_touch_indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(s_remote_touch_indev, remote_touch_read);
+    }
+    esp_lv_adapter_unlock();
+    return ESP_OK;
 }
 
 esp_err_t esp_bms_lvgl_bridge_lock(int32_t timeout_ms)
@@ -2285,6 +2309,106 @@ esp_err_t esp_bms_lvgl_bridge_lock(int32_t timeout_ms)
 void esp_bms_lvgl_bridge_unlock(void)
 {
     esp_lv_adapter_unlock();
+}
+
+
+esp_err_t esp_bms_lvgl_bridge_inject_remote_touch(uint16_t x, uint16_t y, bool pressed)
+{
+    ESP_RETURN_ON_FALSE(s_initialized && s_display && s_remote_touch_indev,
+                        ESP_ERR_INVALID_STATE, TAG, "remote touch is not initialized");
+    ESP_RETURN_ON_ERROR(esp_bms_lvgl_bridge_lock(1000), TAG, "lock LVGL bridge failed");
+    const int32_t width = lv_display_get_horizontal_resolution(s_display);
+    const int32_t height = lv_display_get_vertical_resolution(s_display);
+    esp_err_t result = ESP_OK;
+    if ((int32_t)x >= width || (int32_t)y >= height) {
+        result = ESP_ERR_INVALID_ARG;
+    } else {
+        s_remote_touch_point.x = x;
+        s_remote_touch_point.y = y;
+        s_remote_touch_pressed = pressed;
+    }
+    esp_bms_lvgl_bridge_unlock();
+    return result;
+}
+
+esp_err_t esp_bms_lvgl_bridge_capture_screen_jpeg(uint8_t **jpeg, size_t *jpeg_bytes)
+{
+    ESP_RETURN_ON_FALSE(s_initialized && s_display && jpeg && jpeg_bytes,
+                        ESP_ERR_INVALID_ARG, TAG, "invalid screen capture arguments");
+    *jpeg = NULL;
+    *jpeg_bytes = 0U;
+
+    ESP_RETURN_ON_ERROR(esp_bms_lvgl_bridge_lock(1000), TAG, "lock LVGL bridge for capture failed");
+    lv_obj_t *const screen = lv_display_get_screen_active(s_display);
+    lv_draw_buf_t *const snapshot = screen ? lv_snapshot_take(screen, LV_COLOR_FORMAT_RGB888) : NULL;
+    uint8_t *rgb = NULL;
+    size_t rgb_size = 0U;
+    int width = 0;
+    int height = 0;
+    if (snapshot) {
+        width = (int)snapshot->header.w;
+        height = (int)snapshot->header.h;
+        const size_t row_bytes = (size_t)width * 3U;
+        const size_t stride = snapshot->header.stride;
+        if (width > 0 && height > 0 && stride >= row_bytes && snapshot->data &&
+            (size_t)height <= SIZE_MAX / row_bytes) {
+            rgb_size = row_bytes * (size_t)height;
+            rgb = jpeg_calloc_align(rgb_size, 16);
+            if (rgb) {
+                for (int row = 0; row < height; ++row) {
+                    memcpy(rgb + (size_t)row * row_bytes,
+                           snapshot->data + (size_t)row * stride,
+                           row_bytes);
+                }
+            }
+        }
+        lv_draw_buf_destroy(snapshot);
+    }
+    esp_bms_lvgl_bridge_unlock();
+
+    if (!rgb) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    jpeg_enc_config_t config = DEFAULT_JPEG_ENC_CONFIG();
+    config.width = width;
+    config.height = height;
+    config.src_type = JPEG_PIXEL_FORMAT_RGB888;
+    config.subsampling = JPEG_SUBSAMPLE_420;
+    config.quality = 58;
+    config.rotate = JPEG_ROTATE_0D;
+    config.task_enable = false;
+
+    jpeg_enc_handle_t encoder = NULL;
+    jpeg_error_t jpeg_result = jpeg_enc_open(&config, &encoder);
+    if (jpeg_result != JPEG_ERR_OK) {
+        jpeg_free_align(rgb);
+        return ESP_FAIL;
+    }
+
+    const size_t encoded_capacity = rgb_size + rgb_size / 8U + 4096U;
+    uint8_t *encoded = heap_caps_malloc(encoded_capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!encoded) {
+        encoded = heap_caps_malloc(encoded_capacity, MALLOC_CAP_8BIT);
+    }
+    if (!encoded) {
+        jpeg_enc_close(encoder);
+        jpeg_free_align(rgb);
+        return ESP_ERR_NO_MEM;
+    }
+    int encoded_size = 0;
+    jpeg_result = jpeg_enc_process(encoder, rgb, (int)rgb_size,
+                                   encoded, (int)encoded_capacity, &encoded_size);
+    jpeg_enc_close(encoder);
+    jpeg_free_align(rgb);
+    if (jpeg_result != JPEG_ERR_OK || encoded_size <= 0) {
+        free(encoded);
+        return ESP_FAIL;
+    }
+
+    *jpeg = encoded;
+    *jpeg_bytes = (size_t)encoded_size;
+    return ESP_OK;
 }
 
 static esp_err_t present_cast_strips(uint16_t width, uint16_t height)

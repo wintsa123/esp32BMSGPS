@@ -5,6 +5,7 @@
 #include "esp_bms_cast_protocol.h"
 
 #include "esp_bms_display_service.h"
+#include "esp_bms_lvgl_bridge.h"
 #include "esp_bms_profile_hardware.h"
 #if ESP_BMS_FEATURE_OTA
 #include "esp_bms_ota.h"
@@ -2149,6 +2150,25 @@ static bool runtime_json_get_u32(const char *body, const char *field, uint32_t *
     if (!seen_digit || (*cursor != ',' && *cursor != '}')) return false;
     *out_value = (uint32_t)value;
     return true;
+}
+
+
+static bool runtime_json_get_bool(const char *body, const char *field, bool *out_value, bool *found)
+{
+    const char *cursor = NULL;
+    *found = runtime_json_find_field(body, field, &cursor);
+    if (!*found) return true;
+    if (strncmp(cursor, "true", 4U) == 0 &&
+        (cursor[4] == ',' || cursor[4] == '}' || isspace((unsigned char)cursor[4]))) {
+        *out_value = true;
+        return true;
+    }
+    if (strncmp(cursor, "false", 5U) == 0 &&
+        (cursor[5] == ',' || cursor[5] == '}' || isspace((unsigned char)cursor[5]))) {
+        *out_value = false;
+        return true;
+    }
+    return false;
 }
 
 static bool runtime_json_get_string(const char *body,
@@ -4366,7 +4386,6 @@ static esp_err_t runtime_http_settings_manifest_handler(httpd_req_t *req,
     }
     ESP_RETURN_ON_ERROR(runtime_http_set_common_headers(req), TAG, "set HTTP headers failed");
     ESP_RETURN_ON_ERROR(httpd_resp_set_type(req, "application/json"), TAG, "set HTTP type failed");
-    // 大响应分段发送，避免热点在低内部堆时一次申请多个发送缓冲区。
     const size_t json_len = strlen(json);
     const size_t chunk_max = 1024U;
     for (size_t offset = 0; offset < json_len; offset += chunk_max) {
@@ -4922,6 +4941,82 @@ static bool runtime_ble_api_response(esp_bms_idf_runtime_t *runtime,
         } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/controls") == 0) {
             if (runtime_json_get_object(request->json, "body", config, sizeof(config), &body_found) && body_found) {
                 status = runtime_remote_control(runtime, config, &error);
+            }
+        } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/instrument-theme") == 0) {
+            if (!runtime->http_pending_lock ||
+                xSemaphoreTake(runtime->http_pending_lock, pdMS_TO_TICKS(500U)) != pdTRUE) {
+                status = 503;
+                error = "theme storage busy";
+            } else {
+                const esp_bms_instrument_theme_t theme = runtime->committed_instrument_theme;
+                const char *theme_id = theme.id[0] != '\0' ? theme.id : "default";
+                const int body_written = snprintf(body, sizeof(body), "{\"active\":\"%s\"}", theme_id);
+                status = body_written >= 0 && (size_t)body_written < sizeof(body) ? 200 : 500;
+                error = "theme status unavailable";
+                xSemaphoreGive(runtime->http_pending_lock);
+            }
+        } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/instrument-theme") == 0) {
+            char hex[2U * ESP_BMS_INSTRUMENT_THEME_PACKAGE_SIZE + 1U] = { 0 };
+            bool package_found = false;
+            uint8_t package[ESP_BMS_INSTRUMENT_THEME_PACKAGE_SIZE] = { 0 };
+            esp_bms_instrument_theme_t theme = { 0 };
+            bool valid_package = runtime_json_get_object(request->json, "body", config,
+                                                         sizeof(config), &body_found) && body_found &&
+                                 runtime_json_get_string(config, "package", hex,
+                                                         sizeof(hex), &package_found) && package_found;
+            if (valid_package && hex[0] != '\0') {
+                valid_package = strlen(hex) == 2U * sizeof(package);
+                for (size_t index = 0; valid_package && index < sizeof(package); ++index) {
+                    const char high = hex[index * 2U];
+                    const char low = hex[index * 2U + 1U];
+                    const int high_value = high >= '0' && high <= '9' ? high - '0' :
+                                           high >= 'a' && high <= 'f' ? high - 'a' + 10 :
+                                           high >= 'A' && high <= 'F' ? high - 'A' + 10 : -1;
+                    const int low_value = low >= '0' && low <= '9' ? low - '0' :
+                                          low >= 'a' && low <= 'f' ? low - 'a' + 10 :
+                                          low >= 'A' && low <= 'F' ? low - 'A' + 10 : -1;
+                    if (high_value < 0 || low_value < 0) {
+                        valid_package = false;
+                    } else {
+                        package[index] = (uint8_t)((high_value << 4) | low_value);
+                    }
+                }
+                valid_package = valid_package &&
+                                esp_bms_instrument_theme_decode(package, sizeof(package), &theme);
+            }
+            if (!valid_package) {
+                status = 400;
+                error = "invalid instrument theme package";
+            } else if (!runtime->http_pending_lock ||
+                       xSemaphoreTake(runtime->http_pending_lock, pdMS_TO_TICKS(500U)) != pdTRUE) {
+                status = 503;
+                error = "theme storage busy";
+            } else {
+                nvs_handle_t handle;
+                esp_err_t result = nvs_open(SETUP_AP_NVS_NAMESPACE, NVS_READWRITE, &handle);
+                if (result == ESP_OK) {
+                    if (hex[0] == '\0') {
+                        result = nvs_erase_key(handle, INSTRUMENT_THEME_NVS_KEY);
+                        if (result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
+                    } else {
+                        result = nvs_set_blob(handle, INSTRUMENT_THEME_NVS_KEY, package, sizeof(package));
+                    }
+                    if (result == ESP_OK) result = nvs_commit(handle);
+                    nvs_close(handle);
+                }
+                if (result == ESP_OK) {
+                    runtime->committed_instrument_theme = theme;
+                    runtime->instrument_theme_dirty = true;
+                    const char *theme_id = theme.id[0] != '\0' ? theme.id : "default";
+                    const int body_written = snprintf(body, sizeof(body), "{\"active\":\"%s\"}", theme_id);
+                    status = body_written >= 0 && (size_t)body_written < sizeof(body) ? 200 : 500;
+                    error = "theme response too large";
+                } else {
+                    ESP_LOGW(TAG, "[theme] BLE save failed: %s", esp_err_to_name(result));
+                    status = 503;
+                    error = "theme could not be saved";
+                }
+                xSemaphoreGive(runtime->http_pending_lock);
             }
         } else if (strcmp(method, "GET") == 0 && runtime_http_uri_is(path, "/api/history/sessions")) {
             status = runtime_ble_history_json(path, body, sizeof(body), &error);
@@ -5747,7 +5842,6 @@ static esp_err_t runtime_http_instrument_theme_handler(httpd_req_t *req,
             }
             nvs_close(handle);
         }
-        // 先写入闪存，再通知主循环切换仪表和下次开机动画。
         if (ret == ESP_OK) {
             runtime->committed_instrument_theme = theme;
             runtime->instrument_theme_dirty = true;
@@ -5764,6 +5858,62 @@ static esp_err_t runtime_http_instrument_theme_handler(httpd_req_t *req,
     snprintf(response, sizeof(response), "{\"active\":\"%s\"}", theme.id[0] != '\0' ? theme.id : "default");
     ESP_RETURN_ON_ERROR(httpd_resp_set_hdr(req, "Cache-Control", "no-store"), TAG, "set theme cache header failed");
     return runtime_http_send_json(req, response);
+}
+
+static esp_err_t runtime_http_screen_frame_handler(httpd_req_t *req)
+{
+    uint8_t *jpeg = NULL;
+    size_t jpeg_bytes = 0U;
+    const esp_err_t capture_result =
+        esp_bms_lvgl_bridge_capture_screen_jpeg(&jpeg, &jpeg_bytes);
+    if (capture_result != ESP_OK) {
+        ESP_LOGW(TAG, "[screen] JPEG capture failed: %s", esp_err_to_name(capture_result));
+        return runtime_http_send_text(req, "503 Service Unavailable", "screen capture unavailable");
+    }
+
+    esp_err_t result = httpd_resp_set_type(req, "image/jpeg");
+    if (result == ESP_OK) {
+        result = httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+    }
+    if (result == ESP_OK) {
+        result = httpd_resp_send(req, (const char *)jpeg, (ssize_t)jpeg_bytes);
+    }
+    free(jpeg);
+    return result;
+}
+
+static esp_err_t runtime_http_screen_touch_handler(httpd_req_t *req)
+{
+    if (req->method != HTTP_POST) {
+        return runtime_http_send_text(req, "405 Method Not Allowed", "method not allowed");
+    }
+    char body[128];
+    if (runtime_http_read_body(req, body, sizeof(body)) != ESP_OK) {
+        return runtime_http_send_text(req, "400 Bad Request", "invalid touch request");
+    }
+
+    uint32_t x = 0U;
+    uint32_t y = 0U;
+    bool pressed = false;
+    bool x_found = false;
+    bool y_found = false;
+    bool pressed_found = false;
+    if (!runtime_json_get_u32(body, "x", &x, &x_found) || !x_found ||
+        !runtime_json_get_u32(body, "y", &y, &y_found) || !y_found ||
+        !runtime_json_get_bool(body, "pressed", &pressed, &pressed_found) || !pressed_found ||
+        x > UINT16_MAX || y > UINT16_MAX) {
+        return runtime_http_send_text(req, "400 Bad Request", "invalid touch coordinates or state");
+    }
+
+    const esp_err_t result = esp_bms_lvgl_bridge_inject_remote_touch(
+        (uint16_t)x, (uint16_t)y, pressed);
+    if (result == ESP_ERR_INVALID_ARG) {
+        return runtime_http_send_text(req, "400 Bad Request", "touch coordinates are outside the screen");
+    }
+    if (result != ESP_OK) {
+        return runtime_http_send_text(req, "503 Service Unavailable", "touch input unavailable");
+    }
+    return runtime_http_send_no_content(req);
 }
 
 esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
@@ -5786,6 +5936,13 @@ esp_err_t esp_bms_idf_runtime_http_api_handler(httpd_req_t *req)
 
     if (runtime_http_uri_is(req->uri, "/api/instrument-theme")) {
         return runtime_http_instrument_theme_handler(req, runtime);
+    }
+    if (runtime_http_uri_is(req->uri, "/api/screen")) {
+        if (req->method == HTTP_GET) return runtime_http_screen_frame_handler(req);
+        return runtime_http_send_text(req, "405 Method Not Allowed", "method not allowed");
+    }
+    if (runtime_http_uri_is(req->uri, "/api/screen/touch")) {
+        return runtime_http_screen_touch_handler(req);
     }
     if (runtime_http_uri_is(req->uri, "/api/companion")) {
         if (req->method == HTTP_GET) {
@@ -7367,13 +7524,25 @@ bool esp_bms_idf_runtime_tick(esp_bms_idf_runtime_t *runtime, uint32_t elapsed_m
         RUNTIME_SET_FLAG(runtime, BMS_SCAN_SNAPSHOT_DIRTY, false);
         changed = true;
     }
+    bool theme_changed = false;
     if (runtime->http_pending_lock && xSemaphoreTake(runtime->http_pending_lock, 0) == pdTRUE) {
         if (runtime->instrument_theme_dirty) {
             runtime->snapshot.instrument_theme = runtime->committed_instrument_theme;
             runtime->instrument_theme_dirty = false;
+            theme_changed = true;
             changed = true;
         }
         xSemaphoreGive(runtime->http_pending_lock);
+    }
+    if (theme_changed) {
+        const esp_bms_display_service_command_t command = {
+            .kind = ESP_BMS_DISPLAY_SERVICE_COMMAND_BOOT_REPLAY,
+            .data.boot_finish.snapshot = &runtime->snapshot,
+        };
+        const esp_err_t result = esp_bms_display_service_submit_command(&command, 1000U);
+        if (result != ESP_OK) {
+            ESP_LOGW(TAG, "[theme] startup animation replay failed: %s", esp_err_to_name(result));
+        }
     }
     changed = runtime_apply_pending_http_ap_password(runtime) || changed;
     changed = runtime_apply_pending_http_bms_scan(runtime) || changed;
@@ -7854,7 +8023,7 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
         if (runtime->bluetooth_conn_handle != 0xFFFFU) {
 #if ESP_BMS_FEATURE_BLE
             if (event->action == ESP_BMS_LVGL_ACTION_TOGGLE_PHONE_BLUETOOTH) {
-                // 取消手机广播重试，再断开手机链路。BMS 和控制器仍共用当前 BLE 主机。
+                // Restore the requested advertising state if disconnect fails.
                 const bool advertise_requested = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_REQUESTED);
                 const bool advertise_manual = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_MANUAL);
                 const bool advertise_auto = RUNTIME_FLAG(runtime, BLUETOOTH_ADVERTISE_AUTO);
