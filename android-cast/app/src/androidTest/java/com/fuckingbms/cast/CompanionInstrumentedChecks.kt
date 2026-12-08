@@ -59,6 +59,15 @@ class CompanionInstrumentedChecks : Instrumentation() {
             }
             return
         }
+        if (checkName == "navigation-themes") {
+            try {
+                CompanionNavigationThemeChecks.run(targetContext)
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "Navigation themes, local basemap, and panel encoding passed\n") })
+            } catch (error: Throwable) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", error.stackTraceToString()) })
+            }
+            return
+        }
         if (checkName == "riding" || checkName == "riding-tiles") {
             try {
                 CompanionRidingChecks.run(this, requireBasemap = checkName == "riding-tiles")

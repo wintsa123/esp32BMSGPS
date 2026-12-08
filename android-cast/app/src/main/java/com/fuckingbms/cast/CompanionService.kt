@@ -26,6 +26,7 @@ class CompanionService : Service(), LocationListener {
     private val sending = AtomicBoolean(false)
     private val refreshDevice = AtomicBoolean(true)
     private val clearNavigation = AtomicBoolean(false)
+    private val navigationFrameDirty = AtomicBoolean(false)
     private val generation = AtomicLong(0)
     private lateinit var ble: DeviceBleSession
     private var wifiHost: String? = null
@@ -146,7 +147,7 @@ class CompanionService : Service(), LocationListener {
             val gps=location
             if (navigator != null && gps != null && progress?.arrived != true && now-gps.elapsedRealtimeNanos/1000000 > 15000) {
                 progress=progress?.copy(reliable=false,offRoute=false)
-                navigationStatus="GPS 信号中断，等待可靠定位"
+                navigationStatus="GPS 信号中断"
             }
             val media = CompanionMusic.refresh(this@CompanionService).copy(positionMs = 0)
             val host = rememberedWifiHost(this@CompanionService)
@@ -256,12 +257,20 @@ class CompanionService : Service(), LocationListener {
                 }
             }
             val nav = navigator; val position = progress
-            if (nav != null && position != null && ((transport != null && displaySlot == 1) || previewVisible) && now-lastFrame >= 2500 && running && generation.get() == epoch) {
-                CompanionNavigationFrame.render(this@CompanionService,if (width > 0) width else 320,if (height > 0) height else 480,nav,position).let { image ->
+            if (nav != null && position != null && ((transport != null && displaySlot == 1) || previewVisible) &&
+                (navigationFrameDirty.getAndSet(false) || now-lastFrame >= 2500) && running && generation.get() == epoch) {
+                val theme = CompanionNavigationTheme.read(prefs)
+                CompanionNavigationFrame.render(this@CompanionService, if (width > 0) width else 320,
+                    if (height > 0) height else 480, nav, position, theme) {
+                    navigationFrameDirty.set(true)
+                    wakeSync()
+                }.let { image ->
                     try {
                         if (previewVisible) preview=image.copy(Bitmap.Config.ARGB_8888,false)
                         if (transport != null && displaySlot == 1 && !cancelled()) {
-                            CompanionFrame.send(transport, 1, image, { cancelled() || displaySlot != 1 },
+                            CompanionFrame.send(transport, 1, image, {
+                                cancelled() || displaySlot != 1 || CompanionNavigationTheme.read(prefs) != theme
+                            },
                                 ::pollDuringFrame, chunkBytes = chunkBytes)
                         }
                     } finally { image.recycle() }
@@ -402,13 +411,19 @@ class CompanionService : Service(), LocationListener {
             }
             location = listOf(LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER).mapNotNull {
                 runCatching { locations.getLastKnownLocation(it) }.getOrNull()
-            }.filter { SystemClock.elapsedRealtimeNanos()-it.elapsedRealtimeNanos < 15_000_000_000L }
+            }.filter { it.hasAccuracy() && it.accuracy in 0f..40f &&
+                SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 15_000_000_000L }
                 .maxByOrNull { it.elapsedRealtimeNanos }
         } catch (_: Exception) { navigationStatus="定位不可用，请开启系统定位"; return }
         destinationName=query.take(160); target=selectedPoint; waitingForRouteFix=true
-        navigationStatus="等待 GPS 定位，随后请求一次路线"
+        navigationStatus = "GPS 定位中"
         val gps = location
-        if (gps != null && gps.accuracy <= 40) { waitingForRouteFix=false; requestRoute(gps,false) }
+        if (gps != null) {
+            waitingForRouteFix = false
+            requestRoute(gps, false)
+        } else {
+            riding.prepare()
+        }
     }
 
     private fun requestRoute(gps: Location, automatic: Boolean) {
@@ -434,6 +449,7 @@ class CompanionService : Service(), LocationListener {
                     progress=nav.update(NavPoint(gps.latitude,gps.longitude),gps.accuracy,SystemClock.elapsedRealtime())
                     navigationStatus="导航中 · 本地定位 · 今日算路 ${calls+1}/20"; foreground(true)
                     requestedPage=1; lastInfo=0
+                    refreshNavigationFrame()
                 }.onFailure { navigationStatus=it.message?.take(160) ?: "算路失败，请稍后重试" }
         }
     }
@@ -443,7 +459,7 @@ class CompanionService : Service(), LocationListener {
         location=value
         val nav = navigator
         if (nav == null) {
-            if (waitingForRouteFix && value.accuracy <= 40 && destinationName.isNotBlank()) {
+            if (waitingForRouteFix && value.hasAccuracy() && value.accuracy in 0f..40f && destinationName.isNotBlank()) {
                 waitingForRouteFix=false; requestRoute(value,false)
             }
             return
@@ -452,7 +468,7 @@ class CompanionService : Service(), LocationListener {
         progress=state
         navigationStatus=when {
             state.arrived -> "已到达 ${nav.route.destination}"
-            !state.reliable -> "GPS 精度不足，等待可靠定位"
+            !state.reliable -> "GPS 定位中"
             state.offRoute -> "确认偏航，等待重算冷却"
             else -> "${CompanionNavigationFrame.distance(state.turnDistance)} · ${state.instruction}"
         }
@@ -503,6 +519,14 @@ class CompanionService : Service(), LocationListener {
                 runCatching { context.startForegroundService(Intent(context,CompanionService::class.java)) }
             }
         }
+        internal fun refreshNavigationFrame() {
+            active?.let { service ->
+                service.navigationFrameDirty.set(true)
+                service.wakeSync()
+            }
+        }
+
         fun isRunning() = active != null
+
     }
 }

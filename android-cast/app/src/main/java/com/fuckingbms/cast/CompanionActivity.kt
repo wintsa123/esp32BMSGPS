@@ -103,6 +103,9 @@ class CompanionActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         applySystemBarTheme(root)
+        if (page == "navigation") {
+            destinationRiding = CompanionRiding(this).also { it.prepare() }
+        }
         when (page) {
             "navigation" -> showNavigation()
             "settings" -> showSettings()
@@ -306,7 +309,7 @@ class CompanionActivity : Activity() {
                             }
                             suggestions.visibility = View.VISIBLE
                         }
-                    }.also { handler.postDelayed(it, 350) }
+                    }.also { handler.postDelayed(it, 200) }
                 }
             })
             fun go() {
@@ -332,6 +335,40 @@ class CompanionActivity : Activity() {
             }
             navigation = label("", 15, theme.muted).apply { setPadding(0, dp(12), 0, 0) }.also(::addView)
             paragraph(t("确认持续偏航后自动重算，每天最多请求 20 次路线。", "Reroutes after sustained deviation, up to 20 route requests per day."))
+        }
+        card().apply {
+            val title = t("导航主题", "Navigation theme")
+            addView(label(title, 16))
+            val themes = CompanionNavigationTheme.entries
+            val row = LinearLayout(this@CompanionActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+            var current = CompanionNavigationTheme.read(prefs)
+            fun updateChoices() {
+                themes.forEachIndexed { index, choice ->
+                    (row.getChildAt(index) as Button).apply {
+                        isSelected = choice == current
+                        setTextColor(if (isSelected) theme.onPrimary else theme.onSecondaryContainer)
+                        val fill = if (isSelected) theme.primary else theme.secondaryContainer
+                        background = RippleDrawable(
+                            ColorStateList.valueOf((currentTextColor and 0x00ffffff) or 0x24000000),
+                            rounded(fill, 26),
+                            rounded(Color.WHITE, 26),
+                        )
+                    }
+                }
+            }
+            themes.forEach { choice ->
+                val name = t(choice.chineseName, choice.englishName)
+                row.addView(button(name) {
+                    if (choice != current) {
+                        current = choice
+                        prefs.edit().putString(CompanionNavigationTheme.PREF_KEY, choice.id).apply()
+                        updateChoices()
+                        CompanionService.refreshNavigationFrame()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (row.childCount > 0) marginStart = dp(6) })
+            }
+            addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            updateChoices()
         }
         preview = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER

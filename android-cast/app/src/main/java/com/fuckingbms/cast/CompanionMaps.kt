@@ -24,8 +24,8 @@ internal object CompanionMaps {
         return connection
     }
 
-    fun fetch(context: Context, url: String, maxBytes: Int = 2_000_000): ByteArray {
-        val connection = openConnection(context,url)
+    fun fetch(context: Context, url: String, maxBytes: Int = 2_000_000, timeoutMs: Int = 12_000): ByteArray {
+        val connection = openConnection(context,url).apply { connectTimeout = timeoutMs; readTimeout = timeoutMs }
         try {
             check(connection.responseCode == 200) { "地图服务暂时不可用 (${connection.responseCode})" }
             return connection.inputStream.use { input ->
@@ -36,7 +36,7 @@ internal object CompanionMaps {
         } finally { connection.disconnect() }
     }
 
-    private val tileWorkers=java.util.concurrent.Executors.newFixedThreadPool(2)
+    private val tileWorkers=java.util.concurrent.Executors.newFixedThreadPool(4)
     private val pendingTiles=mutableSetOf<String>()
     private val failedTiles=mutableMapOf<String,Long>()
 
@@ -76,39 +76,60 @@ internal object CompanionMaps {
         return (p.lon + 180) / 360 * size to (1 - ln(tan(rad) + 1 / cos(rad)) / PI) / 2 * size
     }
 
-    fun tile(context: Context, x: Int, y: Int, zoom: Int): Bitmap? {
+    data class Tile(val bitmap: Bitmap, val attribution: String)
+
+    fun tile(context: Context, x: Int, y: Int, zoom: Int, onLoaded: () -> Unit = {}): Tile? {
         val count = 1 shl zoom
         if (y !in 0 until count) return null
         val tx = ((x % count) + count) % count
         val directory = File(context.cacheDir, "companion-tiles").apply { mkdirs() }
-        val file = File(directory, "$zoom-$tx-$y.png")
-        if (file.isFile) BitmapFactory.decodeFile(file.path)?.let { return it }
-        val id="$zoom-$tx-$y"
+        val id = "$zoom-$tx-$y"
+        val tianditu = File(directory, "$id.png")
+        val esri = File(directory, "esri-$id.png")
+        fun read(file: File, attribution: String): Tile? {
+            if (!file.isFile) return null
+            val bitmap = BitmapFactory.decodeFile(file.path) ?: return null
+            if (bitmap.width == 256 && bitmap.height == 256) return Tile(bitmap, attribution)
+            bitmap.recycle()
+            return null
+        }
+        (read(tianditu, "天地图") ?: read(esri, "Esri"))?.let { return it }
         synchronized(pendingTiles) {
             if (id in pendingTiles || pendingTiles.size >= 16 ||
-                android.os.SystemClock.elapsedRealtime()-(failedTiles[id] ?: -60000) < 30000) return null
+                android.os.SystemClock.elapsedRealtime() - (failedTiles[id] ?: -60000) < 30000) return null
             pendingTiles.add(id)
         }
-        val app=context.applicationContext
+        val app = context.applicationContext
         tileWorkers.execute {
-            val result=runCatching {
-                val bytes=fetch(app,"${CompanionRiding.ORIGIN}/_NavigationTiles/$zoom/$tx/$y.png",300000)
-                val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: error("瓦片解码失败")
-                val valid=bitmap.width == 256 && bitmap.height == 256
-                bitmap.recycle(); check(valid)
-                val temporary=File(directory,"$id.tmp"); temporary.writeBytes(bytes)
-                check(temporary.renameTo(file))
+            val result = runCatching {
+                fun download(url: String, file: File) {
+                    val bytes = fetch(app, url, maxBytes = 300_000, timeoutMs = 3_500)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    check(bounds.outWidth == 256 && bounds.outHeight == 256) { "地图瓦片尺寸无效" }
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("瓦片解码失败")
+                    bitmap.recycle()
+                    val temporary = File(directory, "${file.name}.tmp")
+                    temporary.writeBytes(bytes)
+                    check(temporary.renameTo(file))
+                }
+                runCatching {
+                    download("${CompanionRiding.ORIGIN}/_NavigationTiles/$zoom/$tx/$y.png", tianditu)
+                }.getOrElse {
+                    download("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$y/$tx", esri)
+                }
                 directory.listFiles()?.filter { it.extension == "png" }?.sortedBy { it.lastModified() }?.let { old ->
-                    old.take((old.size-160).coerceAtLeast(0)).forEach(File::delete)
+                    old.take((old.size - 160).coerceAtLeast(0)).forEach(File::delete)
                 }
             }
             synchronized(pendingTiles) {
                 pendingTiles.remove(id)
                 if (result.isFailure) {
-                    failedTiles[id]=android.os.SystemClock.elapsedRealtime()
+                    failedTiles[id] = android.os.SystemClock.elapsedRealtime()
                     if (failedTiles.size > 200) failedTiles.entries.iterator().let { it.next(); it.remove() }
                 } else failedTiles.remove(id)
             }
+            if (result.isSuccess) onLoaded()
         }
         return null
     }

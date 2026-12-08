@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.FilterInputStream
 import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
 
 internal data class NavigationDestination(val name: String, val point: NavPoint? = null) {
     companion object {
@@ -50,6 +51,7 @@ internal data class DestinationSuggestion(val destination: NavigationDestination
 /** JS API owns authentication and routing; native callers consume validated routes and suggestions. */
 internal class CompanionRiding(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
+    private val routeWorker = Executors.newSingleThreadExecutor()
     private var web: WebView? = null
     private var ready = false
     private var serial = 0L
@@ -65,7 +67,8 @@ internal class CompanionRiding(private val context: Context) {
         finishSuggestions(null)
     }
     private data class Request(val id: String, val name: String, val data: JSONObject,
-        val callback: (Result<Pair<NavPoint,NavRoute>>) -> Unit, var sent: Boolean = false)
+        val callback: (Result<Pair<NavPoint,NavRoute>>) -> Unit,
+        var sent: Boolean = false, var parsing: Boolean = false)
     private val timeout = Runnable { finish(Result.failure(IllegalStateException("骑行规划超时，请检查手机网络后重试"))) }
 
     fun request(from: NavPoint, destination: NavPoint?, name: String,
@@ -81,6 +84,16 @@ internal class CompanionRiding(private val context: Context) {
         handler.postDelayed(timeout,60000)
         runCatching { if (web == null) createWebView(); dispatch() }
             .onFailure { finish(Result.failure(IllegalStateException("无法启动骑行规划，请检查系统 WebView"))) }
+    }
+
+    fun prepare() {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        check(!closed)
+        runCatching {
+            val view = web
+            if (view == null) createWebView()
+            else if (ready) warmSdk(view)
+        }
     }
 
     fun suggest(query: String, callback: (List<DestinationSuggestion>?) -> Unit) {
@@ -131,7 +144,12 @@ internal class CompanionRiding(private val context: Context) {
                     if (request.isForMainFrame || request.method != "GET" || !trustedResource(request.url.toString())) return unavailable()
                     return resource(request,userAgent)
                 }
-                override fun onPageFinished(view: WebView, url: String) { if (view === web && url == PAGE) { ready=true; dispatch() } }
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (view !== web || url != PAGE) return
+                    ready = true
+                    if (pending == null && pendingSuggestions == null) warmSdk(view)
+                    dispatch()
+                }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                     if (!request.isForMainFrame || view !== web) return
                     if (pending == null) { web = null; ready = false; view.destroy() }
@@ -147,6 +165,13 @@ internal class CompanionRiding(private val context: Context) {
             }
             loadUrl(PAGE)
         }
+    }
+
+    private fun warmSdk(view: WebView) {
+        view.evaluateJavascript(
+            "if (typeof loadAMap === 'function') Promise.resolve().then(loadAMap).catch(() => {});",
+            null,
+        )
     }
 
     private fun resource(request: WebResourceRequest, userAgent: String): WebResourceResponse {
@@ -197,20 +222,28 @@ internal class CompanionRiding(private val context: Context) {
 
         @JavascriptInterface fun complete(id: String, payload: String) {
             handler.post {
-                val request=pending ?: return@post
-                if (id != request.id) return@post
-                finish(runCatching {
-                    require(payload.length <= 2_000_000) { "骑行路线响应过大" }
-                    val json=JSONObject(payload)
-                    val route=CompanionMaps.parseRoute(json,request.name)
-                    val pair=json.getJSONArray("destination")
-                    require(pair.length() == 2)
-                    val destination=NavPoint(pair.getDouble(1),pair.getDouble(0))
-                    require(destination.lat.isFinite() && destination.lon.isFinite() && destination.lat in -85.0..85.0 && destination.lon in -180.0..180.0)
-                    destination to route
-                })
+                val request = pending ?: return@post
+                if (id != request.id || request.parsing) return@post
+                request.parsing = true
+                routeWorker.execute {
+                    val result = runCatching { parseRouteResponse(payload, request.name) }
+                    handler.post {
+                        if (pending === request) finish(result)
+                    }
+                }
             }
         }
+    }
+
+    private fun parseRouteResponse(payload: String, name: String): Pair<NavPoint, NavRoute> {
+        require(payload.length <= 2_000_000) { "骑行路线响应过大" }
+        val json = JSONObject(payload)
+        val route = CompanionMaps.parseRoute(json, name)
+        val pair = json.getJSONArray("destination")
+        require(pair.length() == 2)
+        val destination = NavigationDestination.gcjPoint(pair.getDouble(0), pair.getDouble(1))
+        requireNotNull(destination) { "目的地坐标超出范围" }
+        return destination to route
     }
 
     private fun finish(result: Result<Pair<NavPoint,NavRoute>>) {
@@ -222,7 +255,15 @@ internal class CompanionRiding(private val context: Context) {
     }
 
     fun cancel() { finish(Result.failure(CancellationException("骑行规划已取消"))) }
-    fun close() { closed=true; cancelSuggestions(); cancel(); web?.destroy(); web=null; ready=false }
+    fun close() {
+        closed = true
+        cancelSuggestions()
+        cancel()
+        routeWorker.shutdownNow()
+        web?.destroy()
+        web = null
+        ready = false
+    }
 
     companion object {
         const val ORIGIN = "https://fuckbms.com"
