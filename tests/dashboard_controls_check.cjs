@@ -46,8 +46,18 @@ catch { ({ chromium } = require('/vol1/1000/.tools/battery-browser/node_modules/
     await page.getByRole('button', { name: '连接 Wi-Fi 设备', exact: true }).click();
     await page.getByRole('button', { name: '固件更新 · 查看更新', exact: true }).click();
     const firmware = page.getByRole('dialog', {name:'固件更新',exact:true});
-    await firmware.locator('input[type="file"]').waitFor({state:'visible'});
-    assert.equal(await firmware.locator('.sheet-head button').count(),0);
+    const update = firmware.getByRole('button', { name: '更新', exact: true });
+    await update.waitFor();
+    assert.equal(await update.isDisabled(), true, '更新 stays disabled until an online firmware is downloaded');
+    assert.deepEqual(await firmware.locator('.sheet-head button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), ['手动更新'], '弹层头部只有手动更新的设置图标');
+    await firmware.getByRole('button', { name: '手动更新', exact: true }).click();
+    const manual = page.getByRole('dialog', {name:'手动更新',exact:true});
+    await manual.getByRole('button', { name: '选择本地固件', exact: true }).waitFor();
+    await manual.locator('input[type="file"]').waitFor({state:'attached'});
+    // 面板在清单里声明了上传项时，手动页的推送按钮沿用设备给的名称。
+    await manual.getByRole('button', { name: '上传固件', exact: true }).waitFor();
+    await manual.locator('.sheet-head [data-back]').click();
+    await firmware.getByRole('button', { name: '更新', exact: true }).waitFor();
     await page.keyboard.press('Escape');await firmware.waitFor({state:'detached'});
     await page.getByRole('button', { name: '功能', exact: true }).click();
     const controls = page.getByRole('region', { name: '面板功能控制' });
