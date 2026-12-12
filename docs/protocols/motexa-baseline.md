@@ -15,9 +15,9 @@
 
 ---
 
-## 1. 控制器清单（16 个型号）
+## 1. 控制器清单（17 个独立型号；另有 APT 自动识别入口）
 
-| 本项目枚举 | Motexa 协议 id | 标签 | GATT（service / notify / write） | MTU | 轮询周期 | 实现 |
+| 本项目枚举 | 协议 id / 参照 | 标签 | GATT（service / notify / write） | MTU | 轮询周期 | 实现 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `ESP_BMS_CTRL_TYPE_BLUESTONE` | `bluestone_300_ble` | 蓝石 BlueStone | `00002760-08c2-11e1-9073-0e8ac72e1001` / `…0002` / `…0001`（128 位） | 247 | 5000 ms | `protocols/bluestone` |
 | `ESP_BMS_CTRL_TYPE_FARDRIVER` | `fardriver_ble` | 远驱 FarDriver | `FFE0` / `FFEC` / `FFEC` | 23 | 200 ms（保活 1 s） | `protocols/fardriver`（封装既有 `esp_fardriver_protocol`） |
@@ -28,6 +28,7 @@
 | `ESP_BMS_CTRL_TYPE_YANXIN` | `yanxin_vitmc_ble` | 雁鑫 Yanxin VITMC | 全服务探测 | 23 | 200 ms | `protocols/yanxin` |
 | `ESP_BMS_CTRL_TYPE_APT_A8` | `apt_a8_ble` | APT A8 | 全服务探测 | 23 | 200 ms | `protocols/apt_a8` |
 | `ESP_BMS_CTRL_TYPE_APT_LEGACY` | `apt_legacy_ble` | APT 安培旧版 | 全服务探测 | 23 | 200 ms | `protocols/apt_legacy` |
+| `ESP_BMS_CTRL_TYPE_APT_AUSI` | `apt_ausi`（NinebotDash） | APT AUSI 定制版 | 全服务探测 | 23 | 100 ms | `protocols/apt_ausi` |
 | `ESP_BMS_CTRL_TYPE_DUNEN` | `dn_dunen_ble` | 顿恩 DN | 全服务探测 | 23 | 200 ms | `protocols/dunen` |
 | `ESP_BMS_CTRL_TYPE_ZHIKE` | `zhike_ble` | 智科 GEKOO | 全服务探测 | 23 | 200 ms | `protocols/zhike` |
 | `ESP_BMS_CTRL_TYPE_JH` | `jh_ble` | 晶汇 JH | 全服务探测 | 128 | 200 ms | `protocols/jh` |
@@ -52,6 +53,7 @@
 | 雁鑫 | `AA 0C 00 00 01 <scheme> <pw0..3> <cust> CRC` 握手；`AA 0C 00 00 01 01 …` 轮询 | `AA <len> <seq> <flags> … CRC` | CRC16/Modbus 低字节在前 | 故障@4、V@8、I@10、rpm@12、温度@18/20、转把@22、chip_io bit22 门控电流 |
 | APT A8 | `A8 02 01 24 01 1F 3E 4F` | `A8 <dir> <marker> <cmd> <sub> <len> … sumLo sumHi` | 双 256 字节映射表（已内置） | V@0、I@2、rpm@4、温度@6/7、档位@12 高/低半字节、故障@15 |
 | APT 旧版 | `FD 48 55`（回退 `FD 48 60`） | 32B 定长推送，首字节白名单 `DF/FB/F0/F2/D2/F6/FE/D5/D6/D7` | 无 | V@2、I@4、rpm@6、控制器温@8、电机温@12（实验）、故障@19、档位@30（实验） |
+| APT AUSI 定制版 | `FD 48 56`（回退 `FD 48 55`、`FD 48 60`） | `0xDF` 32B 实时帧，与 APT 旧版共享字段布局 | 无 | V@2、I@4、rpm@6、温度与故障字段同 APT 旧版 |
 | 顿恩 | Modbus `01 03 03 FE 00 1C CRC`（实时）；身份 `FFEC/FFEE/FFED` | `01 03 <cnt> … CRC` | CRC16/Modbus | 组0 转速、组2 电压、组3 油门、组4/5 温度、组9 母线电流、组13 故障 |
 | 智科 | `01 02` 开启；`AA 13 FF 01 AA 13 00 01` 轮询 | 67B `AA 13 00 …` | 32 个 LE16 字求和 == 0xFFFF | w2 转把、w6 rpm/5.46、w8 电压、w9 电流、w18 温度、w21 方向/档位、w22 故障 |
 | 晶汇 | JN 标识帧 `4A 4E 27 03 22 F1 <id> … 4B 4A`；Modbus `04 03 A1 00 00 07 CRC` | `04 03 …` | CRC16/Modbus | 故障@+0、rpm@+2、V@+4、I@+6、相电流@+8、MOS 温@+10、电机温@+12 |

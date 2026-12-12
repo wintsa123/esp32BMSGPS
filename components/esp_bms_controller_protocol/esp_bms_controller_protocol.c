@@ -5,6 +5,7 @@
 
 #include "esp_bms_ctrl_apt_a8.h"
 #include "esp_bms_ctrl_apt_auto.h"
+#include "esp_bms_ctrl_apt_ausi.h"
 #include "esp_bms_ctrl_apt_legacy.h"
 #include "esp_bms_ctrl_ausi.h"
 #include "esp_bms_ctrl_bluestone.h"
@@ -89,6 +90,8 @@ static const esp_bms_ctrl_protocol_t CONTROLLER_PROTOCOLS[] = {
                HOBBYWING, hobbywing),
     CTRL_ENTRY("apt_auto", "APT 自动识别", "APT auto detect", false, NULL, NULL, NULL, 0U, 0U, 0U, 23U, 1000U, 200U,
                APT_AUTO, apt_auto),
+    CTRL_ENTRY("apt_ausi", "APT AUSI 定制版", "APT AUSI", false, NULL, NULL, NULL, 0U, 0U, 0U, 23U, 1000U, 100U,
+               APT_AUSI, apt_ausi),
 };
 
 #undef CTRL_ENTRY

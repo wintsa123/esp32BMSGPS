@@ -1,6 +1,7 @@
 set(ESP_BMS_CTRL_PROTOCOL_DIRS
     apt_auto
     apt_a8
+    apt_ausi
     apt_legacy
     ausi
     bluestone

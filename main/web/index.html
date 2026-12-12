@@ -412,7 +412,7 @@
           <label><span data-i18n="antChannel">ANT 通道</span><select name="ant_channel"><option value="0" data-i18n="antDefault">默认 FFE1</option><option value="1" data-i18n="antChannelA">通道 A（蓝牙屏接口）</option><option value="2" data-i18n="antChannelB">通道 B（充电器接口）</option></select></label>
           <p class="hint" data-i18n="antChannelWarning">仅 ANT 生效。A/B 会占用相应外设接口，请确认该接口未被使用；默认通道不会自动切换。</p>
           <label><span data-i18n="bluebabeCode">蓝宝配对码</span><input name="bluebabe_code" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="6" pattern="[0-9]{6}" placeholder="******"></label>
-          <label><span data-i18n="controllerType">控制器型号</span><select name="controller_type"><option value="auto" data-i18n="ctrlAuto">自动识别</option><option value="bluestone">蓝石 BlueStone</option><option value="fardriver">远驱 FarDriver</option><option value="yuanqu_foc">远驱 YuanQu FOC</option><option value="lingbo">凌博 Lingbo</option><option value="datai">大泰 Datai</option><option value="suniu">速牛 Suniu</option><option value="yanxin">雁鑫 Yanxin</option><option value="apt_a8">APT A8</option><option value="apt_legacy">APT 旧版</option><option value="apt_auto">APT 自动识别</option><option value="dunen">顿恩 DN</option><option value="zhike">智科 Zhike</option><option value="jh">晶汇 JH</option><option value="ausi">AUSI 玉铖</option><option value="jiazhou">甲胄 DS11/DS15</option><option value="xinda">昕达 Xinda</option><option value="hobbywing">好盈 SPD</option></select></label>
+          <label><span data-i18n="controllerType">控制器型号</span><select name="controller_type"><option value="auto" data-i18n="ctrlAuto">自动识别</option><option value="bluestone">蓝石 BlueStone</option><option value="fardriver">远驱 FarDriver</option><option value="yuanqu_foc">远驱 YuanQu FOC</option><option value="lingbo">凌博 Lingbo</option><option value="datai">大泰 Datai</option><option value="suniu">速牛 Suniu</option><option value="yanxin">雁鑫 Yanxin</option><option value="apt_a8">APT A8</option><option value="apt_legacy">APT 旧版</option><option value="apt_auto">APT 自动识别</option><option value="apt_ausi">APT AUSI 定制版</option><option value="dunen">顿恩 DN</option><option value="zhike">智科 Zhike</option><option value="jh">晶汇 JH</option><option value="ausi">AUSI 玉铖</option><option value="jiazhou">甲胄 DS11/DS15</option><option value="xinda">昕达 Xinda</option><option value="hobbywing">好盈 SPD</option></select></label>
           <label><span data-i18n="bmsBleMac">蓝牙连接</span><input name="bms_mac" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off"></label>
         </div>
         <div class="refs">
@@ -1221,7 +1221,7 @@
         device.speed_source.value = config.speed_source === "controller" ? "controller" : "gps";
         const controllerType = config.controller_type ?? "auto";
         const controllerTypes = ["auto", "bluestone", "fardriver", "yuanqu_foc", "lingbo", "datai",
-          "suniu", "yanxin", "apt_a8", "apt_legacy", "apt_auto", "dunen", "zhike", "jh", "ausi", "jiazhou",
+          "suniu", "yanxin", "apt_a8", "apt_legacy", "apt_auto", "apt_ausi", "dunen", "zhike", "jh", "ausi", "jiazhou",
           "xinda", "hobbywing"];
         device.controller_type.value = controllerTypes.includes(controllerType) ? controllerType : "auto";
         device.language.value = config.language ?? "zh";

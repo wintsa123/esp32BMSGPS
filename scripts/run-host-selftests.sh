@@ -125,6 +125,15 @@ done
     "${repo_root}/components/esp_bms_controller_protocol/protocols/apt_legacy/esp_bms_ctrl_apt_legacy.c" \
     -o "${build_dir}/apt_auto_ctrl_protocol_selftest"
 "${build_dir}/apt_auto_ctrl_protocol_selftest"
+"${cc_bin}" "${cflags[@]}" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/include" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/protocols/apt_ausi" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/protocols/apt_legacy" \
+    "${repo_root}/tests/apt_ausi_ctrl_protocol_selftest.c" \
+    "${repo_root}/components/esp_bms_controller_protocol/protocols/apt_ausi/esp_bms_ctrl_apt_ausi.c" \
+    "${repo_root}/components/esp_bms_controller_protocol/protocols/apt_legacy/esp_bms_ctrl_apt_legacy.c" \
+    -o "${build_dir}/apt_ausi_ctrl_protocol_selftest"
+"${build_dir}/apt_ausi_ctrl_protocol_selftest"
 printf '%s\n' "Controller protocol self-tests passed"
 
 python3 "${repo_root}/scripts/push-agnss.py" --self-test
