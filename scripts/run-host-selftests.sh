@@ -81,7 +81,7 @@ printf '%s\n' "Cast protocol self-test passed"
 "${build_dir}/ble_media_hid_protocol_selftest"
 printf '%s\n' "BLE media HID protocol self-test passed"
 
-for brand in jk jbd daly bluebabe mingtang; do
+for brand in jk jbd daly bluebabe mingtang tianpower; do
     "${cc_bin}" "${cflags[@]}" \
         -I"${repo_root}/components/esp_bms_bms_ble/protocols" \
         -I"${repo_root}/components/esp_bms_bms_ble/protocols/${brand}" \
@@ -90,7 +90,7 @@ for brand in jk jbd daly bluebabe mingtang; do
         -o "${build_dir}/${brand}_bms_protocol_selftest"
     "${build_dir}/${brand}_bms_protocol_selftest"
 done
-printf '%s\n' "JK/JBD/Daly/Bluebabe/Mingtang BMS protocol self-tests passed"
+printf '%s\n' "JK/JBD/Daly/Bluebabe/Mingtang/TianPower BMS protocol self-tests passed"
 
 "${cc_bin}" "${cflags[@]}" \
     -I"${repo_root}/components/esp_bms_bms_ble/protocols" \
@@ -114,6 +114,17 @@ for brand in bluestone fardriver lingbo yuanqu_foc datai suniu yanxin zhike jh a
         -o "${build_dir}/${brand}_ctrl_protocol_selftest"
     "${build_dir}/${brand}_ctrl_protocol_selftest"
 done
+"${cc_bin}" "${cflags[@]}" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/include" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/protocols/apt_auto" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/protocols/apt_a8" \
+    -I"${repo_root}/components/esp_bms_controller_protocol/protocols/apt_legacy" \
+    "${repo_root}/tests/apt_auto_ctrl_protocol_selftest.c" \
+    "${repo_root}/components/esp_bms_controller_protocol/protocols/apt_auto/esp_bms_ctrl_apt_auto.c" \
+    "${repo_root}/components/esp_bms_controller_protocol/protocols/apt_a8/esp_bms_ctrl_apt_a8.c" \
+    "${repo_root}/components/esp_bms_controller_protocol/protocols/apt_legacy/esp_bms_ctrl_apt_legacy.c" \
+    -o "${build_dir}/apt_auto_ctrl_protocol_selftest"
+"${build_dir}/apt_auto_ctrl_protocol_selftest"
 printf '%s\n' "Controller protocol self-tests passed"
 
 python3 "${repo_root}/scripts/push-agnss.py" --self-test

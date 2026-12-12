@@ -27,7 +27,8 @@ enum { BMS_BLE_PHASE_IDLE, BMS_BLE_PHASE_SCANNING, BMS_BLE_PHASE_CONNECTING,
 enum { ESP_BMS_IDF_BMS_TYPE_ANT, ESP_BMS_IDF_BMS_TYPE_JK, ESP_BMS_IDF_BMS_TYPE_JBD,
        ESP_BMS_IDF_BMS_TYPE_DALY, ESP_BMS_IDF_BMS_TYPE_YANYANG,
        ESP_BMS_IDF_BMS_TYPE_BLUEBABE, ESP_BMS_IDF_BMS_TYPE_MINGTANG, ESP_BMS_IDF_BMS_TYPE_EM02,
-       ESP_BMS_IDF_BMS_TYPE_DL, ESP_BMS_IDF_BMS_TYPE_XIAOHA };
+       ESP_BMS_IDF_BMS_TYPE_DL, ESP_BMS_IDF_BMS_TYPE_XIAOHA,
+       ESP_BMS_IDF_BMS_TYPE_TIANPOWER };
 enum { BLE_GATT_CHR_F_WRITE=8, BLE_GATT_CHR_F_WRITE_NO_RSP=4,
        BLE_GATT_CHR_F_NOTIFY=16, BLE_GATT_CHR_F_INDICATE=32 };
 enum { BLE_HS_EDONE=14, BLE_HS_ENOTCONN=7, BLE_ERR_REM_USER_CONN_TERM=19,
@@ -212,7 +213,7 @@ class BmsBleRecoveryTest(unittest.TestCase):
         if not compiler:
             self.skipTest("gcc or clang is required")
         source = SOURCE.read_text()
-        names = ["bms_is_dl", "bms_is_xiaoha", "bms_advance_session", "bms_callback_arg", "bms_callback_runtime",
+        names = ["bms_is_dl", "bms_is_xiaoha", "bms_is_tianpower", "bms_advance_session", "bms_callback_arg", "bms_callback_runtime",
                  "bms_reset_connection_state", "bms_fail_connection", "bms_write_cb",
                  "bms_write_frame", "bms_subscribe", "bms_dsc_cb",
                  "bms_start_descriptor_discovery", "bms_select_characteristic",

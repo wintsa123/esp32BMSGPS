@@ -1,4 +1,5 @@
 set(ESP_BMS_CTRL_PROTOCOL_DIRS
+    apt_auto
     apt_a8
     apt_legacy
     ausi

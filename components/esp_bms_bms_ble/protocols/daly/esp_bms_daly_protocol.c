@@ -45,6 +45,52 @@ bool esp_bms_daly_poll_request(uint8_t poll_index, uint8_t out[8])
     return true;
 }
 
+bool esp_bms_daly_probe_request(uint8_t poll_index, uint8_t out[13], size_t *out_len)
+{
+    if (!out || !out_len) {
+        return false;
+    }
+    if ((poll_index % 5U) == 4U) {
+        static const uint8_t classic[13] = {
+            0xA5U, 0x80U, 0x90U, 0x08U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0xBDU,
+        };
+        memcpy(out, classic, sizeof(classic));
+        *out_len = sizeof(classic);
+        return true;
+    }
+    uint8_t modbus[8];
+    if (!esp_bms_daly_poll_request(poll_index, modbus)) {
+        return false;
+    }
+    memcpy(out, modbus, sizeof(modbus));
+    *out_len = sizeof(modbus);
+    return true;
+}
+
+static bool decode_a5_basic(const uint8_t *frame, size_t frame_len,
+                            esp_bms_bms_telemetry_t *telemetry)
+{
+    if (!telemetry || frame_len != 13U || frame[0] != 0xA5U ||
+        frame[1] != 0x01U || frame[2] != 0x90U || frame[3] != 0x08U) {
+        return false;
+    }
+    uint8_t checksum = 0U;
+    for (size_t i = 0U; i < 12U; ++i) {
+        checksum = (uint8_t)(checksum + frame[i]);
+    }
+    if (checksum != frame[12]) {
+        return false;
+    }
+    memset(telemetry, 0, sizeof(*telemetry));
+    telemetry->partial = true;
+    telemetry->present_fields = ESP_BMS_BMS_FIELD_PACK_VOLTAGE |
+                                ESP_BMS_BMS_FIELD_CURRENT | ESP_BMS_BMS_FIELD_SOC;
+    telemetry->pack_voltage_mv = (uint32_t)read_u16_be(frame, 4U) * 100U;
+    telemetry->current_deci_amps = (int16_t)((int32_t)read_u16_be(frame, 8U) - 30000);
+    telemetry->soc_percent = (uint16_t)(read_u16_be(frame, 10U) / 10U);
+    return telemetry->pack_voltage_mv > 0U && telemetry->soc_percent <= 100U;
+}
+
 static bool decode_d2_status(const uint8_t *frame, size_t frame_len, esp_bms_bms_telemetry_t *telemetry)
 {
     if (!telemetry || (frame_len != 129U && frame_len != 165U)) {
@@ -154,7 +200,7 @@ bool esp_bms_daly_feed(uint8_t *stream,
         /* 0x81 是本模块自己用的扩展请求地址（见 esp_bms_daly_poll_request 的
          * poll_index&2 分支），扫描时必须认它，否则 0x81 响应永远解析不到，
          * 还会把后续帧一起卡在缓冲区里。 */
-        while (start < *stream_len && stream[start] != 0xD2U && stream[start] != 0x81U &&
+        while (start < *stream_len && stream[start] != 0xA5U && stream[start] != 0xD2U && stream[start] != 0x81U &&
                stream[start] != 0x51U) {
             ++start;
         }
@@ -164,6 +210,25 @@ bool esp_bms_daly_feed(uint8_t *stream,
         }
         if (*stream_len < 3U) {
             break;
+        }
+        if (stream[0] == 0xA5U) {
+            if (*stream_len < 4U) {
+                break;
+            }
+            if (stream[1] != 0x01U || stream[3] != 0x08U) {
+                memmove(stream, stream + 1U, --*stream_len);
+                continue;
+            }
+            if (*stream_len < 13U) {
+                break;
+            }
+            const bool decoded = decode_a5_basic(stream, 13U, telemetry);
+            memmove(stream, stream + 13U, *stream_len - 13U);
+            *stream_len -= 13U;
+            if (decoded) {
+                return true;
+            }
+            continue;
         }
         const size_t frame_len = (size_t)stream[2U] + 5U;
         if (frame_len > stream_capacity || *stream_len < frame_len) {

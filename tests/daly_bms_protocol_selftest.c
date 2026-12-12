@@ -27,6 +27,10 @@ int main(void)
     assert(request[0] == 0xD2U && request[1] == 0x03U);
     assert(esp_bms_daly_poll_request(2U, request));
     assert(request[0] == 0x81U);
+    uint8_t probe[13] = { 0 };
+    size_t probe_len = 0U;
+    assert(esp_bms_daly_probe_request(4U, probe, &probe_len));
+    assert(probe_len == 13U && probe[0] == 0xA5U && probe[1] == 0x80U && probe[2] == 0x90U && probe[12] == 0xBDU);
 
     uint8_t frame[129] = { 0 };
     frame[0] = 0xD2U;
@@ -82,5 +86,16 @@ int main(void)
            telemetry.soc_percent == 78U && telemetry.temperature_valid[0U] &&
            telemetry.temperatures_celsius[0U] == 25 && telemetry.min_cell_voltage_mv == 4100U &&
            telemetry.max_cell_voltage_mv == 4200U && telemetry.average_cell_voltage_mv == 4150U);
+
+    uint8_t a5[13] = { 0xA5U, 0x01U, 0x90U, 0x08U, 0x02U, 0xD0U, 0U, 0U,
+                       0x75U, 0x30U, 0x02U, 0xEEU, 0U };
+    for (size_t i = 0U; i < 12U; ++i) {
+        a5[12] = (uint8_t)(a5[12] + a5[i]);
+    }
+    stream_len = 0U;
+    assert(esp_bms_daly_feed(stream, &stream_len, sizeof(stream), a5, 5U, &telemetry) == false);
+    assert(esp_bms_daly_feed(stream, &stream_len, sizeof(stream), a5 + 5U, 8U, &telemetry));
+    assert(telemetry.partial && telemetry.pack_voltage_mv == 72000U &&
+           telemetry.current_deci_amps == 0 && telemetry.soc_percent == 75U);
     return 0;
 }

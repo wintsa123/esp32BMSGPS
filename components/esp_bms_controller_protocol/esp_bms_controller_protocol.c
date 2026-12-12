@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "esp_bms_ctrl_apt_a8.h"
+#include "esp_bms_ctrl_apt_auto.h"
 #include "esp_bms_ctrl_apt_legacy.h"
 #include "esp_bms_ctrl_ausi.h"
 #include "esp_bms_ctrl_bluestone.h"
@@ -86,6 +87,8 @@ static const esp_bms_ctrl_protocol_t CONTROLLER_PROTOCOLS[] = {
     CTRL_ENTRY("xinda", "昕达动能", "Xinda", false, NULL, NULL, NULL, 0U, 0U, 0U, 23U, 500U, 200U, XINDA, xinda),
     CTRL_ENTRY("hobbywing", "好盈 SPD", "Hobbywing SPD", false, NULL, NULL, NULL, 0U, 0U, 0U, 247U, 1000U, 200U,
                HOBBYWING, hobbywing),
+    CTRL_ENTRY("apt_auto", "APT 自动识别", "APT auto detect", false, NULL, NULL, NULL, 0U, 0U, 0U, 23U, 1000U, 200U,
+               APT_AUTO, apt_auto),
 };
 
 #undef CTRL_ENTRY

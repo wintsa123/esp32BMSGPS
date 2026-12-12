@@ -26,7 +26,8 @@ STUBS = r'''
 enum { ESP_BMS_IDF_BMS_TYPE_ANT, ESP_BMS_IDF_BMS_TYPE_JK, ESP_BMS_IDF_BMS_TYPE_JBD,
        ESP_BMS_IDF_BMS_TYPE_DALY, ESP_BMS_IDF_BMS_TYPE_YANYANG,
        ESP_BMS_IDF_BMS_TYPE_BLUEBABE, ESP_BMS_IDF_BMS_TYPE_MINGTANG,
-       ESP_BMS_IDF_BMS_TYPE_EM02, ESP_BMS_IDF_BMS_TYPE_DL, ESP_BMS_IDF_BMS_TYPE_XIAOHA };
+       ESP_BMS_IDF_BMS_TYPE_EM02, ESP_BMS_IDF_BMS_TYPE_DL, ESP_BMS_IDF_BMS_TYPE_XIAOHA,
+       ESP_BMS_IDF_BMS_TYPE_TIANPOWER };
 enum { BMS_SNAPSHOT_DIRTY, BMS_DEVICE_INFO_KNOWN, SETUP_AP_STARTED };
 enum { ANT_BLE_PROTOCOL_PROBE_OLD, ANT_BLE_PROTOCOL_OLD, ANT_BLE_PROTOCOL_NEW };
 typedef struct {
@@ -76,6 +77,7 @@ static int esp_app_get_elf_sha256(char *out,size_t len) {snprintf(out,len,"abcde
 #define esp_bms_daly_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
 #define esp_bms_ant_protocol_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
 #define esp_bms_dl_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
+#define esp_bms_tianpower_feed(...) UNEXPECTED_FEED(__VA_ARGS__)
 '''
 
 CASES = r'''
@@ -244,7 +246,7 @@ class BmsTelemetryProjectionTest(unittest.TestCase):
             "bms_apply_telemetry": "static bool bms_apply_telemetry(esp_bms_idf_runtime_t *runtime,const esp_bms_bms_telemetry_t *telemetry)",
             "bms_clear_telemetry": "static void bms_clear_telemetry(esp_bms_idf_runtime_t *runtime)",
         }
-        for protocol in ["yanyang", "jk", "jbd", "daly", "bluebabe", "mingtang", "em02"]:
+        for protocol in ["yanyang", "jk", "jbd", "daly", "bluebabe", "mingtang", "em02", "tianpower"]:
             signatures[f"bms_is_{protocol}"] = (
                 f"static bool bms_is_{protocol}(const esp_bms_idf_runtime_t *runtime)"
             )

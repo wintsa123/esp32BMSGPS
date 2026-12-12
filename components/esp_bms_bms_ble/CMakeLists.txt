@@ -8,6 +8,7 @@ idf_component_register(
          "protocols/jbd/esp_bms_jbd_protocol.c"
          "protocols/jk/esp_bms_jk_protocol.c"
          "protocols/mingtang/esp_bms_mingtang_protocol.c"
+         "protocols/tianpower/esp_bms_tianpower_protocol.c"
          "protocols/yanyang/esp_bms_yanyang_protocol.c"
          "protocols/xiaoha/esp_bms_xiaoha_protocol.c"
     INCLUDE_DIRS "include"

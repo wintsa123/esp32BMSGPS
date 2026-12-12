@@ -1136,7 +1136,7 @@ const settings_detail_row_t SETTINGS_BMS_ROWS[SETTINGS_BMS_ROWS_COUNT] = {
 const char *const SETTINGS_BMS_TYPE_LABELS[SETTINGS_BMS_TYPE_COUNT] = {
     "蚂蚁 ANT",
     "极空 JK",
-    "嘉佰达 JBD",
+    "嘉佰达 / 小象 JBD",
     "达锂 Daly",
     "彦阳 BMS",
     "蓝宝电量模块",
@@ -1144,6 +1144,7 @@ const char *const SETTINGS_BMS_TYPE_LABELS[SETTINGS_BMS_TYPE_COUNT] = {
     "鹿行 EM02",
     "电岭 DL-BMS",
     "小哈 HBB 广播",
+    "天邦达 TianPower",
 };
 
 const char *const SETTINGS_BMS_TYPE_LABELS_EN[SETTINGS_BMS_TYPE_COUNT] = {
@@ -1157,6 +1158,7 @@ const char *const SETTINGS_BMS_TYPE_LABELS_EN[SETTINGS_BMS_TYPE_COUNT] = {
     "Luxing EM02",
     "Dianling DL-BMS",
     "Xiaoha HBB broadcast",
+    "TianPower BMS",
 };
 
 const esp_bms_lvgl_action_t SETTINGS_BMS_TYPE_ACTIONS[SETTINGS_BMS_TYPE_COUNT] = {
@@ -1170,6 +1172,7 @@ const esp_bms_lvgl_action_t SETTINGS_BMS_TYPE_ACTIONS[SETTINGS_BMS_TYPE_COUNT] =
     ESP_BMS_LVGL_ACTION_SELECT_BMS_EM02,
     ESP_BMS_LVGL_ACTION_SELECT_BMS_DL,
     ESP_BMS_LVGL_ACTION_SELECT_BMS_XIAOHA,
+    ESP_BMS_LVGL_ACTION_SELECT_BMS_TIANPOWER,
 };
 
 /* 控制器型号：顺序与 esp_bms_ctrl_type_t 对齐（0=AUTO，其后与注册表一致）。 */
@@ -1191,6 +1194,7 @@ const char *const SETTINGS_CONTROLLER_TYPE_LABELS[SETTINGS_CONTROLLER_TYPE_COUNT
     "甲胄 DS11/DS15",
     "昕达 Xinda",
     "好盈 SPD",
+    "APT 自动识别",
 };
 
 const char *const SETTINGS_CONTROLLER_TYPE_LABELS_EN[SETTINGS_CONTROLLER_TYPE_COUNT] = {
@@ -1211,6 +1215,7 @@ const char *const SETTINGS_CONTROLLER_TYPE_LABELS_EN[SETTINGS_CONTROLLER_TYPE_CO
     "Jiazhou DS11/DS15",
     "Xinda",
     "Hobbywing SPD",
+    "APT auto detect",
 };
 
 const uint8_t SETTINGS_CONTROLLER_TYPE_VALUES[SETTINGS_CONTROLLER_TYPE_COUNT] = {
@@ -1231,6 +1236,7 @@ const uint8_t SETTINGS_CONTROLLER_TYPE_VALUES[SETTINGS_CONTROLLER_TYPE_COUNT] = 
     ESP_BMS_CTRL_TYPE_JIAZHOU,
     ESP_BMS_CTRL_TYPE_XINDA,
     ESP_BMS_CTRL_TYPE_HOBBYWING,
+    ESP_BMS_CTRL_TYPE_APT_AUTO,
 };
 
 _Static_assert(ARRAY_SIZE(SETTINGS_CONTROLLER_TYPE_LABELS) == SETTINGS_CONTROLLER_TYPE_COUNT,

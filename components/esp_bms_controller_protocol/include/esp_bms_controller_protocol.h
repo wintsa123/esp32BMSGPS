@@ -34,6 +34,7 @@ typedef enum {
     ESP_BMS_CTRL_TYPE_JIAZHOU = 14,
     ESP_BMS_CTRL_TYPE_XINDA = 15,
     ESP_BMS_CTRL_TYPE_HOBBYWING = 16,
+    ESP_BMS_CTRL_TYPE_APT_AUTO = 17,
     ESP_BMS_CTRL_TYPE_COUNT,
 } esp_bms_ctrl_type_t;
 

@@ -26,6 +26,7 @@
 #include "protocols/jbd/esp_bms_jbd_protocol.h"
 #include "protocols/jk/esp_bms_jk_protocol.h"
 #include "protocols/mingtang/esp_bms_mingtang_protocol.h"
+#include "protocols/tianpower/esp_bms_tianpower_protocol.h"
 #include "protocols/xiaoha/esp_bms_xiaoha_protocol.h"
 #include "protocols/yanyang/esp_bms_yanyang_protocol.h"
 
@@ -82,6 +83,11 @@ static bool bms_is_dl(const esp_bms_idf_runtime_t *runtime)
 static bool bms_is_xiaoha(const esp_bms_idf_runtime_t *runtime)
 {
     return runtime->bms_type == (uint8_t)ESP_BMS_IDF_BMS_TYPE_XIAOHA;
+}
+
+static bool bms_is_tianpower(const esp_bms_idf_runtime_t *runtime)
+{
+    return runtime && runtime->bms_type == (uint8_t)ESP_BMS_IDF_BMS_TYPE_TIANPOWER;
 }
 
 static void bms_advance_session(esp_bms_idf_runtime_t *runtime)
@@ -483,6 +489,9 @@ static uint16_t bms_service_uuid_16(const esp_bms_idf_runtime_t *runtime)
     if (bms_is_em02(runtime)) {
         return 0xFFE0U;
     }
+    if (bms_is_tianpower(runtime)) {
+        return 0xFF00U;
+    }
     if (bms_is_mingtang(runtime)) {
         return 0xFA00U;
     }
@@ -628,6 +637,17 @@ static bool bms_frame_push(esp_bms_idf_runtime_t *runtime,
                                                chunk,
                                                chunk_len,
                                                &telemetry);
+        runtime->bms_frame_len = (uint16_t)stream_len;
+        return !decoded || bms_apply_telemetry(runtime, &telemetry);
+    }
+    if (bms_is_tianpower(runtime)) {
+        size_t stream_len = runtime->bms_frame_len;
+        const bool decoded = esp_bms_tianpower_feed(runtime->bms_frame,
+                                                    &stream_len,
+                                                    sizeof(runtime->bms_frame),
+                                                    chunk,
+                                                    chunk_len,
+                                                    &telemetry);
         runtime->bms_frame_len = (uint16_t)stream_len;
         return !decoded || bms_apply_telemetry(runtime, &telemetry);
     }
@@ -874,13 +894,26 @@ static esp_err_t bms_send_poll_request(esp_bms_idf_runtime_t *runtime,
         return ret;
     }
     if (bms_is_daly(runtime)) {
-        uint8_t request[8] = { 0 };
-        if (!esp_bms_daly_poll_request(runtime->bms_poll_index, request)) {
+        uint8_t request[13] = { 0 };
+        size_t request_len = 0U;
+        if (!esp_bms_daly_probe_request(runtime->bms_poll_index, request, &request_len)) {
+            return ESP_FAIL;
+        }
+        const esp_err_t ret = bms_write_frame(runtime, request, request_len);
+        if (ret == ESP_OK) {
+            runtime->bms_poll_index = (uint8_t)((runtime->bms_poll_index + 1U) % 5U);
+            runtime->bms_status_poll_elapsed_ms = 0U;
+        }
+        return ret;
+    }
+    if (bms_is_tianpower(runtime)) {
+        uint8_t request[4] = { 0 };
+        if (!esp_bms_tianpower_poll_request(runtime->bms_poll_index, request)) {
             return ESP_FAIL;
         }
         const esp_err_t ret = bms_write_frame(runtime, request, sizeof(request));
         if (ret == ESP_OK) {
-            runtime->bms_poll_index = (uint8_t)((runtime->bms_poll_index + 1U) % 4U);
+            runtime->bms_poll_index = (uint8_t)(runtime->bms_poll_index + 1U);
             runtime->bms_status_poll_elapsed_ms = 0U;
         }
         return ret;
@@ -1086,6 +1119,9 @@ static int bms_chr_cb(uint16_t conn_handle,
             } else if (bms_is_dl(runtime)) {
                 notify_uuid_16 = 0xFFE2U;
             } else if (bms_is_jbd(runtime)) {
+                write_uuid_16 = 0xFF02U;
+                notify_uuid_16 = 0xFF01U;
+            } else if (bms_is_tianpower(runtime)) {
                 write_uuid_16 = 0xFF02U;
                 notify_uuid_16 = 0xFF01U;
             } else if (bms_is_daly(runtime)) {

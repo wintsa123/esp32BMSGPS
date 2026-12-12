@@ -1804,6 +1804,8 @@ static const char *runtime_bms_type_config_text(esp_bms_idf_bms_type_t type)
         return "dl";
     case ESP_BMS_IDF_BMS_TYPE_XIAOHA:
         return "xiaoha";
+    case ESP_BMS_IDF_BMS_TYPE_TIANPOWER:
+        return "tianpower";
     case ESP_BMS_IDF_BMS_TYPE_ANT:
     default:
         return "ant";
@@ -1850,6 +1852,10 @@ static bool runtime_parse_bms_type_config_text(const char *text, esp_bms_idf_bms
     }
     if (strcmp(text, "xiaoha") == 0) {
         *out_type = ESP_BMS_IDF_BMS_TYPE_XIAOHA;
+        return true;
+    }
+    if (strcmp(text, "tianpower") == 0) {
+        *out_type = ESP_BMS_IDF_BMS_TYPE_TIANPOWER;
         return true;
     }
     return false;
@@ -1919,6 +1925,8 @@ static const char *runtime_bms_type_status_text(esp_bms_idf_bms_type_t type)
         return "BMS DL";
     case ESP_BMS_IDF_BMS_TYPE_XIAOHA:
         return "BMS HBB";
+    case ESP_BMS_IDF_BMS_TYPE_TIANPOWER:
+        return "BMS TP";
     case ESP_BMS_IDF_BMS_TYPE_ANT:
     default:
         return "BMS ANT";
@@ -2002,7 +2010,7 @@ static bool runtime_language_matches_policy(uint8_t language)
 
 static bool runtime_bms_type_matches_policy(uint8_t bms_type)
 {
-    return bms_type <= (uint8_t)ESP_BMS_IDF_BMS_TYPE_XIAOHA;
+    return bms_type <= (uint8_t)ESP_BMS_IDF_BMS_TYPE_TIANPOWER;
 }
 
 static bool runtime_bms_supports_capacity_estimate(uint8_t bms_type)
@@ -4337,7 +4345,7 @@ static bool runtime_settings_manifest_json(esp_bms_idf_runtime_t *runtime,
 #endif
     MANIFEST_ITEM("{\"id\":\"language\",\"kind\":\"select\",\"label\":{\"zh\":\"语言\",\"en\":\"Language\"},\"value\":\"%s\",\"options\":[{\"value\":\"zh\",\"label\":{\"zh\":\"中文\",\"en\":\"Chinese\"}},{\"value\":\"en\",\"label\":{\"zh\":\"英文\",\"en\":\"English\"}}]}", RUNTIME_FLAG(runtime, LANGUAGE_ZH) ? "zh" : "en");
 #if ESP_BMS_FEATURE_BMS
-    MANIFEST_ITEM("{\"id\":\"bms_type\",\"kind\":\"select\",\"label\":{\"zh\":\"保护板类型\",\"en\":\"BMS type\"},\"value\":\"%s\",\"options\":[{\"value\":\"ant\",\"label\":{\"zh\":\"蚂蚁 ANT\",\"en\":\"ANT\"}},{\"value\":\"jk\",\"label\":{\"zh\":\"极空 JK\",\"en\":\"JK\"}},{\"value\":\"jbd\",\"label\":{\"zh\":\"嘉佰达 JBD\",\"en\":\"JBD\"}},{\"value\":\"daly\",\"label\":{\"zh\":\"达锂 Daly\",\"en\":\"Daly\"}},{\"value\":\"yanyang\",\"label\":{\"zh\":\"彦阳 BMS\",\"en\":\"Yanyang BMS\"}},{\"value\":\"bluebabe\",\"label\":{\"zh\":\"蓝宝电量模块\",\"en\":\"Bluebabe meter\"}},{\"value\":\"mingtang\",\"label\":{\"zh\":\"明唐保护板\",\"en\":\"Mingtang BMS\"}},{\"value\":\"em02\",\"label\":{\"zh\":\"鹿行 EM02\",\"en\":\"Luxing EM02\"}},{\"value\":\"dl\",\"label\":{\"zh\":\"电岭 DL-BMS\",\"en\":\"Dianling DL-BMS\"}},{\"value\":\"xiaoha\",\"label\":{\"zh\":\"小哈 HBB 广播\",\"en\":\"Xiaoha HBB broadcast\"}}]}", runtime_bms_type_config_text((esp_bms_idf_bms_type_t)runtime->bms_type));
+    MANIFEST_ITEM("{\"id\":\"bms_type\",\"kind\":\"select\",\"label\":{\"zh\":\"保护板类型\",\"en\":\"BMS type\"},\"value\":\"%s\",\"options\":[{\"value\":\"ant\",\"label\":{\"zh\":\"蚂蚁 ANT\",\"en\":\"ANT\"}},{\"value\":\"jk\",\"label\":{\"zh\":\"极空 JK\",\"en\":\"JK\"}},{\"value\":\"jbd\",\"label\":{\"zh\":\"嘉佰达 / 小象 JBD\",\"en\":\"JBD\"}},{\"value\":\"daly\",\"label\":{\"zh\":\"达锂 Daly\",\"en\":\"Daly\"}},{\"value\":\"yanyang\",\"label\":{\"zh\":\"彦阳 BMS\",\"en\":\"Yanyang BMS\"}},{\"value\":\"bluebabe\",\"label\":{\"zh\":\"蓝宝电量模块\",\"en\":\"Bluebabe meter\"}},{\"value\":\"mingtang\",\"label\":{\"zh\":\"明唐保护板\",\"en\":\"Mingtang BMS\"}},{\"value\":\"em02\",\"label\":{\"zh\":\"鹿行 EM02\",\"en\":\"Luxing EM02\"}},{\"value\":\"dl\",\"label\":{\"zh\":\"电岭 DL-BMS\",\"en\":\"Dianling DL-BMS\"}},{\"value\":\"xiaoha\",\"label\":{\"zh\":\"小哈 HBB 广播\",\"en\":\"Xiaoha HBB broadcast\"}},{\"value\":\"tianpower\",\"label\":{\"zh\":\"天邦达 TianPower\",\"en\":\"TianPower BMS\"}}]}", runtime_bms_type_config_text((esp_bms_idf_bms_type_t)runtime->bms_type));
 #endif
 #if ESP_BMS_FEATURE_CONTROLLER
     MANIFEST_ITEM("{\"id\":\"controller_type\",\"kind\":\"select\",\"label\":{\"zh\":\"控制器型号\",\"en\":\"Controller model\"},\"value\":\"%s\",\"options\":%s}",
@@ -7665,6 +7673,7 @@ static bool runtime_action_feature_enabled(esp_bms_lvgl_action_t action)
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_EM02:
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_DL:
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_XIAOHA:
+    case ESP_BMS_LVGL_ACTION_SELECT_BMS_TIANPOWER:
     case ESP_BMS_LVGL_ACTION_SET_PRESET_RANGE:
         return ESP_BMS_FEATURE_BMS;
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_BLUEBABE:
@@ -8081,6 +8090,8 @@ bool esp_bms_idf_runtime_apply_action_event(esp_bms_idf_runtime_t *runtime,
         return runtime_select_bms_type(runtime, ESP_BMS_IDF_BMS_TYPE_DL);
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_XIAOHA:
         return runtime_select_bms_type(runtime, ESP_BMS_IDF_BMS_TYPE_XIAOHA);
+    case ESP_BMS_LVGL_ACTION_SELECT_BMS_TIANPOWER:
+        return runtime_select_bms_type(runtime, ESP_BMS_IDF_BMS_TYPE_TIANPOWER);
     case ESP_BMS_LVGL_ACTION_SELECT_CONTROLLER_TYPE:
         return runtime_select_controller_type(runtime, event->controller_type);
     case ESP_BMS_LVGL_ACTION_RESTORE_DEFAULTS:
@@ -8199,6 +8210,8 @@ const char *esp_bms_idf_runtime_action_name(esp_bms_lvgl_action_t action)
         return "select-bms-dl";
     case ESP_BMS_LVGL_ACTION_SELECT_BMS_XIAOHA:
         return "select-bms-xiaoha";
+    case ESP_BMS_LVGL_ACTION_SELECT_BMS_TIANPOWER:
+        return "select-bms-tianpower";
     case ESP_BMS_LVGL_ACTION_SELECT_CONTROLLER_TYPE:
         return "select-controller-type";
     case ESP_BMS_LVGL_ACTION_RESTORE_DEFAULTS:
